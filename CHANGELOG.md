@@ -12,7 +12,7 @@
 
 ---
 
-## [1.4.5-SNAPSHOT-fix4] — 2026-11-22
+## [Unreleased]
 
 > 这是 16 条 P1 核对里剩下的最后一条「已修但没被守住」。
 
@@ -20,7 +20,7 @@
 > 都是 **0 次引用**。它存在的理由就是那次 `StatusExportsTest` 恒真断言事故，
 > 结果它自己成了没人跑的东西。
 
-> 由门禁有效性审计（`.GATE-AUDIT.md`）发现，每一条都做了「改坏 → 该红 → 修好后能红」的双向验证。
+> 由门禁有效性审计（）发现，每一条都做了「改坏 → 该红 → 修好后能红」的双向验证。
 
 > 由平台兼容调研发现，一手补丁原文已核实（Purpur 1.20.1 / 1.20.2 / 1.20.4 / 1.21.4 / 1.21.11
 > 五个分支的 patch 逐字读过）。这是「看起来正常但是错的」的又一例——不报错、不崩溃、
@@ -36,11 +36,11 @@
 > （2/13 failed）三个红，红的是同一条 harness 检查 `perfscope-alertv2 / up02-no-old-recovery-on-upgrade`。
 > 修完三个全绿（L1 13/13）。
 
-> 由 `.GATE-AUDIT.md` 的 D3–D8 发现，逐条复现后修复。共同形状：**门禁判 PASS，但根本没看那个文件**。
+> 由 的 D3–D8 发现，逐条复现后修复。共同形状：**门禁判 PASS，但根本没看那个文件**。
 > 最刺眼的是 D8 —— `--repo /nonexistent` 打印 `DOCS CHECK: PASS` 并 exit 0：路径不存在，于是
 > 每个文件"缺失"、每个文件"跳过"、零违规。删掉一个目录就能把门禁变成绿灯。
 
-> 由 `.P1-VERIFICATION.md` 发现：`markMsptCollectFailed` 自己有 11 个用例测得很扎实，
+> 由 发现：`markMsptCollectFailed` 自己有 11 个用例测得很扎实，
 > 但**让 P1-S3 消失的那两个 `if`** 没有任何测试。删掉或写反它们，994 个用例全绿。
 
 > 这一条是核验 P1-AB 时挖出来的。**已发布的 5 个 release 正文都是真的**（1115–3235 字节，
@@ -95,19 +95,6 @@
 > 三条都在同一条链路上（`SummaryPublisher` → 代理），共同点是**本机一切正常、远端才是症状**，
 > 而且三条都发生在"两个值都合法 / 系统正常运行"的前提下——
 > 没有任何一条会抛异常、没有任何一条会在本机日志里留下能直接定位的痕迹。
-
-> 三条 bug 同一个根：**MSPT 这个量有三个来源（真实 tick 耗时 / avg-only API / TPS 反推），
-> 但只有前两个是"每 tick 的计算耗时"**。第三条量的是含服务器 sleep 的**墙钟间隔**，
-> 量级能差 5~10 倍；而代码里没有一个字段能表达"这个数不是实测的"，
-> 于是它一路流进告警、webhook、Prometheus，看起来与真实测量一模一样。
-> 另外两条失败路径只置哨兵不标 `unavailable`，让 `/ps status` 把"采集坏了"渲染成绿色「正常」。
-
-> 前两处是同一类错的两种长相：**把合法的 0 当成缺失**——前者把事故藏起来，
-> 后者把故障伪装成健康（改动落在 `PerfScopeCommand.java`，见
-> `tools/check-sentinels.mjs` 的 `NO_SENTINEL_FIELDS` 与本轮新增的回归测试
-> `src/test/java/cn/perfscope/command/WorldMetricUnavailableTest.java`）。
-> 第三处是另一类：**同一条阈值在两个地方各写一遍比较符**，边界值上差一整档
-> （见本节最后两条）。
 
 ### Fixed
 
@@ -958,217 +945,6 @@ VM 从快照恢复、容器迁移、NTP 大步校正、宿主机挂起后恢复�
 5. `ConfigManager` 加载期也查一次（`checkCrossServerId`，复用同一判据）：启动那一屏就能看到，
  不必等第一个采集周期。
 
-**P0-U：MSPT 估算值（`1000/TPS`）当实测值推送**
-
-**根因**：`collectMSPT_TPSFallback` 里 `1000.0 / tps1m` 算的是**含 sleep 的墙钟 tick 间隔**，
-不是 tick 的计算耗时。默认阈值下 `tps = 19.99` 反推出 `50.03ms`，恰好越过 critical 线 50ms；
-而一台只是轻微抖动的健康服，真实 tick 耗时通常 3~8ms。这个估算值在"TPS 本身还健康"的区间里
-**结构性必然误报**，且推送文案里没有任何标记。
-
-**已核实的标注缺口**：聊天 `/ps`、HTML/TXT 报告、JSON 报告（`mspt.source`）三处已有估算标记，
-**Prometheus 与告警正文/webhook 两处没有**。
-
-**改动**：
-
-1. `Alert` 新增 `estimated` 字段（+ `asEstimated(boolean)` 幂等副本工厂）。破例改 record 而不是
- 让展示层各判各的：五条渲染路径里已有四条各自拼了一次标记，第五条的漏拼正是本 bug。
- 统一进结构体之后，"哪条路径忘了"在结构上不再可能。
-2. `AlertCatalog.message()` 统一追加 `alert.msg.estimated`（" (估算)" / " (estimated)"），
- 新增中英 i18n 键；`AlertService.sameAlert` 把 `estimated` 纳入"是否同一次观测"。
-3. `MetricsCollector.collectMSPT` 用**本周期实际路径** `msptSource` 判定估算（不用静态能力位
- ——一级 invoke 失败降级时静态位仍为 true），并 `.asEstimated(...)` 到告警上。
-4. `MetricsTextRenderer.tickDuration` 的 `perfscope_tick_duration_seconds` 新增
- `source` 标签：`measured` / `tps_fallback`。**加新标签而不是改标签名或整行不输出**——
- 既有 Grafana 查询是 `perfscope_tick_duration_seconds{stat="avg"}` 这类子集选择器，加一维不影响；
- 改标签名或改名指标会直接打断所有现存面板与告警规则；整行不输出则让缺行与"采集挂了"不可区分，
- `absent()` 类规则会永久 firing。HELP 文本同步写明 `tps_fallback` 是估算及其成因。
- 所有样本都带该标签（标签集合恒定），避免"边界序列有无"影响 `sum by` 的聚合行为。
-5. README / README-EN 的指标表同步标注新标签。
-
-**关于「是否该干脆不反推」的判断**：不取消，但它的值不值得信这件事必须显式化。
-取消反推的收益是"少一个不准的数"，代价是纯 Spigot 服（没有 `getTickTimes`/`getAverageTickTime`，
-反推是唯一路径）在 TPS 真的掉下去时**连估算都没有**——而那种时刻 `1000/TPS` 与真实计算耗时
-恰好开始接近（TPS 掉说明 tick 真的超时了），信息量并不为零。真正的问题是它被当成实测值，
-而不是它存在。所以采取"保留 + 结构化标记 + 全通道展示"，而不是删除。
-（附带说明：告警侧本轮未改动判定逻辑——估算值仍会按阈值触发 MSPT 告警，只是文案现在写明「(估算)」。
-若后续观测到估算告警仍在刷屏，下一步是把估算值排除在 `msptAlertLevel` 之外，
-但那会让"TPS 掉到 10 而 TPS 告警被关掉"的服完全没有信号，不宜在没有实测数据前先做。）
-
-**P1-S3：MSPT 两条降级路径「置哨兵不标 unavailable**
-
-`/ps status` 的模块表按 `platformSkipped → disabledModules → warmingUp → unavailable` 顺序判定，
-而一级 `n==0` 与二级"返回 0/负数"两条路径三个集合都不写，于是渲染成绿色「正常」；
-同一屏上 `/ps` 的 MSPT 行却显示「未知」——**采集说没数、状态说没事**。
-
-- 一级 `collectMSPT_Paper`：`stats.hasSamples() == false` 时调 `markMsptCollectFailed`；
-- 二级 `collectMSPT_BukkitAvg`：新增纯函数 `sanitizeAvgTick(double)` 做有效性规约，
- 返回 0/负数/NaN/Inf 一律写 `-1` 并标 unavailable（原实现把 0 原样写下，
- `/ps` 渲染绿色 `0.00ms`、报告写 `MSPT (avg): 0.00 ms`）；
-- 三级 `collectMSPT_TPSFallback`：**刻意不标**，理由写进方法 javadoc。三条路径的失败语义不同：
- 前两条是"本该采到却采到坏数据"=故障；本条是"服务端没有这个 API / 满 TPS 时公式按定义无意义"
- =能力缺失。纯 Spigot 服上本条是唯一路径，标 unavailable 会让一台满 TPS 的健康服
- 永远显示「MSPT 采集失败」，把"这个端本来就不提供"谎报成"插件坏了"。且满 TPS 时
- `msptAvg = -1` 已让 `msptAlertLevel` 返回 `NO_VERDICT`（第三道闸门），无需靠 unavailable 保护。
-- 新增 `markMsptCollectFailed`：只写 `unavailable`（+ 启动/重载 10 秒宽限期内同时写
- `warmingUp`，Paper 启动后头一两轮 `getTickTimes()` 确实是空数组）。**不写 `disabledModules`**
- ——那是"服主显式关掉"，采集失败不是他的选择，写错会让 status 显示「已禁用（config …=false）」。
-
-**「采集坏了却报已恢复」的风险核查**：方向恰好相反。`AlertService` 第 3 步把
-`module ∈ unavailable` 读作 `moduleDown`：不算干净周期、**不宣布恢复**，只累计无结论时长，
-超时转 unknown（`alert.log.module-down`）。标 unavailable 是把"消息消失"从"故障恢复"
-改判成"不知道"。已读 `ALERT_LEVEL_NO_VERDICT` 与 `moduleDown` 两条分支确认无回退路径。
-
-**P2-S2：`msptAvg == 0` 被当真实读数发出**
-
-按 `check-sentinels.mjs` 的 `SENTINEL_AND_ZERO_BOTH_BAD`（MSPT 的 0 不可信）把判据收紧：
-
-- `MetricsTextRenderer`：`raw < 0` → `!(raw > 0)`（顺带挡住 NaN）；
-- `ReportGenerator`：HTML 卡片与 TXT 报告的 `snap.msptAvg < 0` → `<= 0`（0 原本走 else 分支
- 印成 `0.00 ms` 的绿色"极快"）。
-
-**绕过算子表的两处硬编码（与 P0-A 同类：第五份副本）**
-
-P0-A 把 `ThresholdColors` 改成从 `ThresholdOperator` 派生之后，仍有**两处自己写比较**。
-它们的数值与算子表当时恰好一致，所以没有任何"看行为"的测试能发现——只有改表的那天才会露馅。
-
-- **`/ps entities` 的告警比较**（`PerfScopeCommand` 原 `if (alertEntities > criticalThreshold)`）：
- 用的是手写 `>`，与 `ENTITIES_GLOBAL` / `ENTITIES_WORLD` 当时的 STRICT 数值相同。
- 现在判定改调 `ThresholdOperator.Rule#levelOf`，本段只保留"取哪个阈值"（世界覆盖 or 全局）
- 与"取哪条规则"（有覆盖走 `ENTITIES_WORLD`，否则 `ENTITIES_GLOBAL`）。
- 抽出包级静态方法 `entityAlertLevel(...)` 以便直接驱动**合成规则**——
- 一条 `INCLUSIVE` 规则下"恰好等于阈值"必须越界；若实现又写回 `>`，边界那一格会翻。
- **行为变更**：默认配置下逐点相同（都是 STRICT）；仅当算子表被改成闭区间时才跟随，
- 而这正是本次要保证的性质。
-- **HTML 报告趋势图 Y 轴标签**（`ReportGenerator` 原硬编码 `20.0/15.0/10.0/5.0/0.0`）：
- 那串数字只是刻度，却从没跟着 `tps.*_threshold` 走过——服主把 critical 改成 17 之后，
- 图上没有任何一处提到 17，柱子的**颜色**跟着 config 变而**刻度**不跟，等于对着错误的尺子看线。
- 取法（三种候选，选了第三种）：
- 1. 五档均分到 critical → 15 时变成 `15.0/11.25/7.5/3.75/0.0`，四个小数、三条无意义刻度；
- 2. 最大值固定 20 但把刻度换成阈值 → 刻度间距不等（20/18/15/10/5/0），柱子对不齐就失去线性关系；
- 3. **刻度固定为 20 的五等分（与旧版逐位相同）+ 阈值另画虚线参考线 + 一行图例标注数值与比较符**。
- 参考线位置 = `阈值/20*100`，与柱高 `tps/20*100` 同一把尺，所以"柱顶越过线"就等于"读数越界"；
- 改 config 时**线动、刻度不动**。比较符取自 `ThresholdOperator.TPS`（低值差严格 = `<`），
- 不在模板里再写一遍。越界阈值（合法上限 20.5 的 `20.2`）不画线（画在图顶会被读成"阈值就是 20"），
- 但图例文字照常给出真实数值。
- 新增 i18n 键 `report.html.chart.tps-critical` / `report.html.chart.tps-warn`。
-
-**P0-S1：`/ps` 趋势条把冻结的 TPS 0 画成灰色 "?"**
-
-`showTPS` 的趋势循环判的是 `unavailable.contains(MODULE_TPS) || tps <= 0`。但 `tps1m`
-**没有 -1 哨兵**（采集层直接写 `Bukkit.getTPS()`），`0` 是服务器完全冻结时的真实读数。
-后果是同一屏自相矛盾：TPS 行（`formatTpsComponent(0)` → 红色 `0.0`）、告警层、导出报告
-全部判 critical，**唯独趋势条把那一个 0 画成灰色问号**——最该被看见的读数在趋势里变成了
-"没数据"，恰好把事故现场抹掉。
-
-修法：判据拆成两支，只有模块不可用才画 `?`；真实 0 走 `tpsTrendBucket` 正常分档
-（`levelOf(TPS, 0)` → CRITICAL → 桶 0 → `!`），与报告层 HTML 趋势柱
-（`ReportGenerator` 只在 `MODULE_TPS` 不可用时画灰矮柱）同口径。
-`tpsTrendBucket` 本身无需改动——它已把 `<= 0` 归 0 档并有测试钉住
-（`ThresholdColorsTest#tpsTrendBucketMapping`）。
-
-**P0-T：`/ps` 逐世界段与 `/ps world` 的假 0**
-
-三处：
-- `showAll` 的逐世界循环：四个字段无条件 `getOrDefault(name, 0)`，且实体 0 会被
- `ThresholdColors` 判 GOOD **染成绿色**——"实体模块采集失败"在屏幕上表现为
- "这个世界的实体数很健康"；
-- `showWorld` 整个方法**完全不查 `unavailable`**，四处 `getOrDefault(..., 0)`；
-- 同屏上方的实体总计行已经打「不可用」却不 return，于是"上一行不可用、下一行实体 0"。
-
-修法：抽出纯函数 `worldMetricOrUnavailable(unavailable, module, byWorld, worldName)`
-（模块不可用 → `null`，调用方渲染「不可用」/「预热中」），每列按**所属模块**独立判，
-与报告层 `ReportGenerator#htmlCell(unavailable, value)` 同构。实体总计行保留"不 return"
-并写明理由（下方还有区块/TE/内存等独立模块，不能一起吞掉）。
-`showWorld` 的世界内玩家数是实时查的、不是快照字段，未改动。
-
-**P0：显示层颜色与告警层级别差一整档（`ThresholdColors` 改为从算子表派生）**
-
-`ThresholdColors.levelOf` 自己写闭区间（TPS `<=`、其余 `>=`），而采集层走
-`ThresholdOperator` 的算子表（TPS/MSPT/实体/区块严格比较）。当时的说法是"有意的早预警"：
-读数恰好等于阈值时颜色先变、告警随后到达。**但它不是早一格，是差一整档**——
-`tps1m == 15.00`（默认 critical 阈值）时展示层判 `CRITICAL`（红），采集层因为
-`15.00 < 15.00` 不成立只判 `WARNING`（黄）。`ThresholdColors` 类注释自己承认
-"是唯一差两档的"，而 README 承诺的只是"随后到达"——README 把这件事说小了。
-
-修法：`ThresholdColors` 不再自己写比较符，每个指标都调 `ThresholdOperator` 的规则
-（`Rule#levelOf` / `SingleTier#trips`）。本类只剩三件自己的事：数值哨兵、按世界取哪组阈值、
-档位 → 颜色/CSS。
-
-**行为变更（会对可见输出造成变化，非纯重构）**：读数恰好等于阈值时颜色不再提前变。
-`entities = 20000` 从"已变黄"改为"仍绿"、`tps = 18.0` 从"已变黄"改为"仍绿"、
-`tps = 15.0` 从"已红"改为"变黄"（与告警的 WARNING 同级）；`mspt = 50`、`chunks = 15000`
-同理从红降为黄。MEMORY / PLAYERS 不受影响（两档本来就是闭区间）。趋势字符
-（`tpsTrendBucket`）随 `levelOf` 一起移动，18.0 不再提前变成 `":"`。
-README.md / README-EN.md 的"彩色 UI 面板"那一条已改成事实描述。
-
-**代理侧（PerfScope-Velocity）：闭合性反转成新的分裂源，已改回严格**
-
-上一节把后端展示层从闭区间改成严格比较之后，代理侧那份**闭区间立刻变成新的分裂点**——
-它与 fix3 修的方向正好相反：`tps = 15.00` 后端口令为 WARN（黄）、代理仍是 CRITICAL（红），
-`tps = 18.00` 后端 GOOD（绿）、代理 WARN（黄）。也就是 fix3 想消灭的
-「同一份数据两个面板颜色不同」重新出现了，只是换了方向。
-
-**为什么改代理而不是改后端算子表**：算子表是告警行为源。把 `entities` 改成闭区间会让
-「恰好 30000 个实体」的一批服务器突然开始报 critical（`config.yml` 明写 20000/30000 是
-"上界留余量"取的整数），那是远超阈值口径修复范围的生产行为变更，还会推翻
-`ThresholdOperatorBehaviorTest` 的四点表与 M39/M48/M54–M57 五条变异。代理是只读聚合面板、
-阈值硬编码、改动面小。已在代理仓库 `1.4.5-SNAPSHOT-fix4` 段记录。
-
-**P0-E：`network` 登记失败仍打「已启用**
-
-`SummaryPublisher.register()` 是 `void`，内部 `catch` 吞掉异常后<b>正常返回</b>；
-`PerfScope#startNetworkPush` 紧接着<b>无条件</b>打一条 info「跨服摘要已启用」。
-控制台的形态是：上一条 warning「登记跨服通道失败」，紧跟着 info「跨服摘要已启用：通道
-perfscope:summary，间隔 N 秒」——两条相邻，后一条更像结论，管理员会以为功能在跑，
-实际代理侧永远收不到任何数据。这与"空服所以代理侧没数据"在界面上完全无法区分。
-
-修法：`register()` 改为返回 `boolean`（`true` = 已登记；`false` = 抛过异常），
-失败原因留档到新增的 `registrationFailureReason()`；调用方按结果选日志——
-成功才打「已启用」，失败打「未启用：通道登记失败（原因见上一条 warning，
-/perfscope status 也会显示）」。`register()` 内部的 warning 保留（它是原因的第一现场）。
-不动 `shouldSend` / `buildReport` 的发送逻辑。
-
-**P0-F：三个可选出口在 `/status` 里完全隐身**
-
-修前 `PerfScopeCommand` 里 grep `prometheus|network` 命中 **0** 次；
-`PrometheusEndpoint.failureReason()` 与 `SummaryPublisher.channelRegistered()` 除定义处
-**零调用点**，而两者的 javadoc 都写着"给 /perfscope status 用"。
-`PrometheusEndpointHttpTest` 甚至有一条断言的注释写着 "failureReason() is what /status shows"
-——测试在为一个不存在的接线背书。三个出口失败后唯一的痕迹是启动那一瞬间的 warning，
-滚出控制台就再也查不到；而它们的失败形态全是"看起来没问题"（抓取方连不上 / 代理侧显示无数据 /
-本来没人看遥测）。
-
-修法：`/perfscope status` 末尾新增「--- 可选出口 ---」段，逐行给出
-
-| 出口 | 三态 |
-|---|---|
-| Prometheus | 未启用（`prometheus.enabled=false`）/ 已启动（地址 + 是否需鉴权）/ 启动失败（原因） |
-| network | 未启用（`network.enabled=false`）/ 已登记（通道名）/ 登记失败（原因） |
-| bStats | 已启用 / 已禁用（`general.bstats-enabled=false`）/ 已禁用（pluginId 未配置）/ 初始化失败（原因） |
-
-状态取自各模块的访问器；bStats 原本只有一个私有 `Metrics` 句柄（null 只能回答"没在发"，
-回答不了"为什么"），因此新增 `BstatsState` 状态位、`bstatsFailureReason` 与两个 getter，
-在 `startBstats()` 的四个出口各写一次状态。判定抽成纯函数
-`PerfScopeCommand#exportHealth(configured, running)`：**只要"配置说启用"而"实际没在工作"
-就是 FAILED**，不因"没记到原因"降级成 OFF——那正是 P0-E 的形状（配置 enabled、实际发不出数据，
-界面却说"未启用"，读者会以为是自己没开）。失败行下面补一条处理建议（端口 / 查控制台）。
-
-i18n：新增 21 个 `cmd.status.export.*` 键（中英对齐），`check-i18n --strict` PASS。
-
-**隐私开关失效：`general.bstats-enabled` 不在 `reload()` 的重建范围内**
-
-`reload()` 重建了 Prometheus / network / webhook / 日报，**唯独漏了 bStats**——遥测句柄只在
-`onEnable` 里创建。于是服主把 `general.bstats-enabled` 改成 `false` 再 `/perfscope reload`，
-遥测会继续发到下次重启为止。开关的字面意思（也是 README「数据披露」写的）是"关掉就不发"，
-实际语义变成"下次重启才关"，且没有任何提示。
-
-修法：新增 `reloadBstats()`，在 `reload()` 里 `startNetworkPush()` 之后调用。
-四象限抽成纯函数 `bstatsReloadAction(wanted, running)`：开→无句柄 = START、开→有句柄 = KEEP
-（不无谓重建：每次重建都会重读一次 `plugins/bStats/config.yml` 并换一个提交线程）、
-关→有句柄 = STOP（并打一条 `core.bstats.reload-stopped` 回执，明确"已经停了"）、
-关→无句柄 = REFRESH_STATE（只同步状态位，不打假回执）。
-关闭方向<b>真的停</b>而不是只提示"需重启"：这是唯一一个一旦被违反就构成隐私问题的开关。
-
 ### Added
 
 **`mutate.mjs --changed [<ref>]`**
@@ -1227,8 +1003,8 @@ i18n：新增 21 个 `cmd.status.export.*` 键（中英对齐），`check-i18n -
 
 **文档默认被扫描，改用目录排除（D6）**
 
-旧实现是文件名白名单（9 个固定文件），新建 `INSTALL.md` 完全不被看到（实测 D6 = PASS）。
-现在递归扫全部 `*.md`，只按**目录**排除开发过程产物：`tools/`  `ralph/` `ralph-plugin/`
+旧实现是文件名白名单（9 个固定文件），新建 完全不被看到（实测 D6 = PASS）。
+现在递归扫全部 `*.md`，只按**目录**排除开发过程产物：`tools/` `ralph/` `ralph-plugin/`
 `logs/` `target/` `node_modules/` 等。理由与当年放宽 CHANGELOG 相同——那些文件需要引用历史产品文案，
 删掉会伪造记录。新写一份产品文档不再需要登记脚本。
 
@@ -1260,7 +1036,7 @@ i18n：新增 21 个 `cmd.status.export.*` 键（中英对齐），`check-i18n -
  另锁 `reload()` 方法体被 `synchronized (reloadLock)` 包住。
  **为什么不能做成行为测试**：端到端跑 `MetricsCollector.start()` 就要真
  `SchedulerAdapter.runGlobalTimer`，它的 `<clinit>` 读 `ServerCompat.isFolia()`，测试 JVM 里必抛
- `ExceptionInInitializerError`（`KNOWN-TEST-LIMITS.md` 第 1 条）——故把约束上升到源码层。
+ `ExceptionInInitializerError`（ 第 1 条）——故把约束上升到源码层。
 - `config/ConfigLoadSynchronizationTest`（2 例）：`load()` 必须 `synchronized`；
  反面对照 `get()` **不得** `synchronized`（热路径，加锁会让 reload 的读盘放大成全局卡顿）。
 - `history/HistoryFileStoreWriteTest` 新增 2 例：
@@ -1368,68 +1144,6 @@ i18n：新增 21 个 `cmd.status.export.*` 键（中英对齐），`check-i18n -
 
 `PublisherFailureThrottleTest` 用 `Proxy` 造最小的 `Server` / `Player`（两者都是接口），
 所以**真实执行了 `publish()` 的失败分支**，而不是只断言源码文本。
-
-- `MsptDegradationMarkingTest`（11 例）：三条路径的失败形态逐条靶点用例 +
- "反方向"断言（TPS 反推**不得**进 unavailable）+ 预热窗口内外两支 + 子集契约自检。
-- `MetricsTextRendererTest` 增 2 例：`tps_fallback` 标签必须出现且 HELP 说明其为估算；
- 0 必须整行不输出（含 HELP/TYPE 一并消失）。
-- `AlertCatalogTest` 增 4 例：估算标记出现在正文、实测无标记、标记中英都存在、`asEstimated` 幂等且不改其它字段。
- 顺带修掉本类的一个**测试缺陷**：`@BeforeAll` 原本用 `Messages.load(null)`，
- 该路径跳过模块合并，`AlertMessages` 里新增的键在这里永远"不存在"——估算标记静默不出现
- 而断言照样通过。改用 `AlertFixtures.initMessages()` 走真实注册路径。
-
-- `EntityAlertLevelTest`（5 例）：默认规则四点表、**合成 `INCLUSIVE` 规则**必须命中边界（核心靶点）、
- 世界覆盖阈值必须用覆盖值、`null` 不告警、接线检查（源码里不许再出现 `alertEntities > …Threshold`）。
- 变异实测：把实现改回 `alertEntities > criticalThreshold ? 2 : …`，2 例变红。
-- `ReportTrendAxisTest`（8 例）：默认刻度逐位等于旧值、**改 config 后刻度不动**、
- 参考线必须随 config 移动（75%/90% → 85%/95%）、图例数值与比较符、越界阈值不画线但保留文字、
- 刻度算法边界与非法入参。变异实测：把刻度分母换成 15，3 例变红。
-
-全量 `mvn -B -ntp test`：863 例，0 失败（7 skip 为既有平台相关）。
-`check-sentinels.mjs` / `check-docs.mjs` / `check-velocity-thresholds.mjs` / `check-i18n.mjs` 均 PASS，
-新增 `check-threshold-operator.mjs`（含 `--selftest`）PASS。
-
----
-
-**回归测试**
-
-`WorldMetricUnavailableTest`（12 例）：两个 P0 各一条靶点用例（TPS 0 必须是 `!`；
-模块不可用必须返回 `null` 而非 0）、"各列独立判模块"用例、以及两条**接线检查**
-（防止纯函数写对了但调用点改回裸 `getOrDefault`）。变异验证：把判据改回
-`|| tps <= 0` 杀 3 例、把"不可用返回 null"改回返回 0 杀 2 例，均 BUILD FAILURE。
-
-**门禁：`tools/check-velocity-thresholds.mjs`**
-
-这一族问题已经连续错了两轮（fix3 对齐到错误的参照物、fix4 把两侧改反），而**两侧各自的测试
-永远发现不了**——每个仓库只断言"我这里是多少"，没有任何东西同时看两边。所以加一条跨仓库门禁：
-
-- 真值是后端 `ThresholdOperator` 里的 `new Rule(...)`（读 `Direction` 与 `Comparison`）；
-- 被检方是代理 `NetworkRenderer.tpsCell` / `msptCell` 里**实际写的比较符**；
-- 两者不匹配即 FAIL，失败信息直接说出"恰好等于阈值的那个点会一边黄一边红"。
-
-刻意**不比阈值数值**：数值漂移是已知且 README 有写的（改后端配置需手动同步），
-闭合性漂移是无声的、破坏"颜色变了就等于告警已触发"这个承诺的。
-
-接入 `local-gate.ps1` 的 L1（代理仓库不在兄弟目录时降为 advisory，避免只 clone 后端时误红）。
-实测两个方向都能抓到：把代理的 `tps <` 改回 `<=` → FAIL；把后端的 `tps` 改成 `INCLUSIVE` → FAIL。
-
-**回归测试**
-
-`StatusExportsTest`（6 例）：`exportHealth` 三态（含靶点"配置启用却不在工作必须报 FAILED"）、
-`showStatus` 真的调 `showExports`、三个出口的访问器真的被读、`register()` 是 boolean 且调用方
-分支判断、`reload()` 真的调 `reloadBstats()`。
-`PerfScopeBstatsReloadTest`（5 例）：四象限各有断言 + "四格互不相同"自检
-（防止将来合并枚举让四条用例全部假绿）。
-
-变异验证（真改生产代码再跑，逐个确认变红）：① `if (summaryPublisher.register())` 改回裸调用
-→ KILLED；② `exportHealth` 的 FAILED 改成 OFF → KILLED；③ `bstatsReloadAction` 无条件返回
-REFRESH_STATE → KILLED（2 例）。
-
-全量 `mvn -B -ntp test`：849 例（含本轮新增的 11 例），0 失败（7 skip 为既有平台相关）。
-`check-i18n --strict` PASS（811 键）、`check-docs` / `check-readme-version` /
-`check-reload-rebuild` / `check-sentinels` / `check-config-compat` / `check-bstats-buckets` PASS。
-
----
 
 ### Changed
 
@@ -1696,34 +1410,6 @@ DurationFormat 的既有口径同源"。但那段片段会被拼进一条**已�
 - README / README-EN：「必须与 velocity.toml 一致」改口为「**强烈建议，但不强制**」，
  并说明代理侧改为"一个身份只归一条后端"的来源绑定（详见代理仓库 README）。
 
-**CPU 进入线收进算子表（第五族，不是例外）**
-
-`ThresholdColors` 有 CPU 分支，`ThresholdOperator` 原本没有对应规则（CPU 走
-`MetricsCollector.latched` 的迟滞状态机，没有 critical 档）。硬塞进两档的 `Rule` 会留下
-一个永远走不到的 critical 档，所以新增 `SingleTier`（方向 + 闭合性，只有一档）：
-`CPU_PROCESS` / `CPU_SYSTEM` 都是高值差、严格 `>`。于是**三处同源**——
-告警文案的 `CPU_ENTRY_SYMBOL`、`latched` 的进入判据、展示层的颜色，全部从同一条规则派生
-（此前模板、`latched`、`ThresholdColors` 各写一个 `>`）。CPU 仍只到 WARN（config 无 critical 键）。
-
-`ThresholdColors` 类注释的"四族差异"改成五族表，逐族写明"恰好等于阈值时是什么"。
-
-**测试：从"记录差异"改成"禁止差异"**
-
-`ThresholdBoundaryAsymmetryTest` 原职责是**钉住差异**（早预警语义），现在反过来：
-`displayAndCollectorNeverDisagreeAtTheBoundary` 对六条规则各取九个边界读数
-（阈值±0.01/±1、阈值本身、远离值），要求两层的档位**逐点相同**，差异集合必须为空
-（失败时打印整个不一致清单而不是第一条）。另配三条互补断言，防止"两层一致地都错"：
-严格族恰好等于阈值不越界、闭区间族恰好等于阈值越界、世界覆盖只换阈值不换算子。
-
-**allow-list 是空的**，并且原因写进了测试：唯一看似该进 allow-list 的候选是 CPU
-（闩锁有记忆、颜色没有），但差异只在"是否存在记忆"，不在边界位置——`80.00%` 两边都不越界、
-`80.01%` 两边都越界，所以它不是差异，不需要豁免（`cpuColourUsesTheSameEntryLineAsTheLatch`
-把这条写成了可失败的断言）。
-
-`ThresholdColorsTest` / `ReportCardLevelTest` / `ThresholdOperatorBehaviorTest` 的边界期望
-按新口径更新；`ThresholdOperatorBehaviorTest` 增 `cpuEntryLinesAreRecordedAsSingleTierRules`。
-全量 `mvn -B -ntp test`：832 例，0 失败（7 skip 为既有平台相关）。
-
 ### Removed
 
 **P3：`NetworkSummary.ageMs(long nowMs)`（死代码，且语义已分叉）**
@@ -1751,7 +1437,7 @@ DurationFormat 的既有口径同源"。但那段片段会被拼进一条**已�
 
 **仍未修（审计报告里已记录，按影响排序）**
 
-见 `.GATE-AUDIT.md` 第六部分。其中最值得下一轮处理的三条：
+见 第六部分。其中最值得下一轮处理的三条：
 1. `check-sentinels` 的 `SENTINEL_FIELDS` / `NO_SENTINEL_FIELDS` 两类字段**只认两个运算符**，
  `>=` / `<` / `==` / `!=` 与"0 写左边"的镜像形式全部放行（实测 10 个变异存活）。
  上一轮的序关系修复只覆盖了 `SENTINEL_AND_ZERO_BOTH_BAD` 这一类。
@@ -1781,6 +1467,338 @@ DurationFormat 的既有口径同源"。但那段片段会被拼进一条**已�
 
 ---
 
+### Upgrade notes
+
+已有 Grafana 查询里 `sum(perfscope_tps)` 这类**跨服聚合**现在会多一维，
+需要写成 `sum by (server_id) (perfscope_tps)` 才保持原来的按服分组语义。
+精确匹配（`perfscope_tps{period="1m"}`）不受影响——Prometheus 是子集匹配。
+
+---
+
+## [1.4.5-SNAPSHOT-fix4] — 2026-11-22
+
+> 三条 bug 同一个根：**MSPT 这个量有三个来源（真实 tick 耗时 / avg-only API / TPS 反推），
+> 但只有前两个是"每 tick 的计算耗时"**。第三条量的是含服务器 sleep 的**墙钟间隔**，
+> 量级能差 5~10 倍；而代码里没有一个字段能表达"这个数不是实测的"，
+> 于是它一路流进告警、webhook、Prometheus，看起来与真实测量一模一样。
+> 另外两条失败路径只置哨兵不标 `unavailable`，让 `/ps status` 把"采集坏了"渲染成绿色「正常」。
+
+> 前两处是同一类错的两种长相：**把合法的 0 当成缺失**——前者把事故藏起来，
+> 后者把故障伪装成健康（改动落在 `PerfScopeCommand.java`，见
+> `tools/check-sentinels.mjs` 的 `NO_SENTINEL_FIELDS` 与本轮新增的回归测试
+> `src/test/java/cn/perfscope/command/WorldMetricUnavailableTest.java`）。
+> 第三处是另一类：**同一条阈值在两个地方各写一遍比较符**，边界值上差一整档
+> （见本节最后两条）。
+
+### Fixed
+
+**P0-U：MSPT 估算值（`1000/TPS`）当实测值推送**
+
+**根因**：`collectMSPT_TPSFallback` 里 `1000.0 / tps1m` 算的是**含 sleep 的墙钟 tick 间隔**，
+不是 tick 的计算耗时。默认阈值下 `tps = 19.99` 反推出 `50.03ms`，恰好越过 critical 线 50ms；
+而一台只是轻微抖动的健康服，真实 tick 耗时通常 3~8ms。这个估算值在"TPS 本身还健康"的区间里
+**结构性必然误报**，且推送文案里没有任何标记。
+
+**已核实的标注缺口**：聊天 `/ps`、HTML/TXT 报告、JSON 报告（`mspt.source`）三处已有估算标记，
+**Prometheus 与告警正文/webhook 两处没有**。
+
+**改动**：
+
+1. `Alert` 新增 `estimated` 字段（+ `asEstimated(boolean)` 幂等副本工厂）。破例改 record 而不是
+ 让展示层各判各的：五条渲染路径里已有四条各自拼了一次标记，第五条的漏拼正是本 bug。
+ 统一进结构体之后，"哪条路径忘了"在结构上不再可能。
+2. `AlertCatalog.message()` 统一追加 `alert.msg.estimated`（" (估算)" / " (estimated)"），
+ 新增中英 i18n 键；`AlertService.sameAlert` 把 `estimated` 纳入"是否同一次观测"。
+3. `MetricsCollector.collectMSPT` 用**本周期实际路径** `msptSource` 判定估算（不用静态能力位
+ ——一级 invoke 失败降级时静态位仍为 true），并 `.asEstimated(...)` 到告警上。
+4. `MetricsTextRenderer.tickDuration` 的 `perfscope_tick_duration_seconds` 新增
+ `source` 标签：`measured` / `tps_fallback`。**加新标签而不是改标签名或整行不输出**——
+ 既有 Grafana 查询是 `perfscope_tick_duration_seconds{stat="avg"}` 这类子集选择器，加一维不影响；
+ 改标签名或改名指标会直接打断所有现存面板与告警规则；整行不输出则让缺行与"采集挂了"不可区分，
+ `absent()` 类规则会永久 firing。HELP 文本同步写明 `tps_fallback` 是估算及其成因。
+ 所有样本都带该标签（标签集合恒定），避免"边界序列有无"影响 `sum by` 的聚合行为。
+5. README / README-EN 的指标表同步标注新标签。
+
+**关于「是否该干脆不反推」的判断**：不取消，但它的值不值得信这件事必须显式化。
+取消反推的收益是"少一个不准的数"，代价是纯 Spigot 服（没有 `getTickTimes`/`getAverageTickTime`，
+反推是唯一路径）在 TPS 真的掉下去时**连估算都没有**——而那种时刻 `1000/TPS` 与真实计算耗时
+恰好开始接近（TPS 掉说明 tick 真的超时了），信息量并不为零。真正的问题是它被当成实测值，
+而不是它存在。所以采取"保留 + 结构化标记 + 全通道展示"，而不是删除。
+（附带说明：告警侧本轮未改动判定逻辑——估算值仍会按阈值触发 MSPT 告警，只是文案现在写明「(估算)」。
+若后续观测到估算告警仍在刷屏，下一步是把估算值排除在 `msptAlertLevel` 之外，
+但那会让"TPS 掉到 10 而 TPS 告警被关掉"的服完全没有信号，不宜在没有实测数据前先做。）
+
+**P1-S3：MSPT 两条降级路径「置哨兵不标 unavailable**
+
+`/ps status` 的模块表按 `platformSkipped → disabledModules → warmingUp → unavailable` 顺序判定，
+而一级 `n==0` 与二级"返回 0/负数"两条路径三个集合都不写，于是渲染成绿色「正常」；
+同一屏上 `/ps` 的 MSPT 行却显示「未知」——**采集说没数、状态说没事**。
+
+- 一级 `collectMSPT_Paper`：`stats.hasSamples() == false` 时调 `markMsptCollectFailed`；
+- 二级 `collectMSPT_BukkitAvg`：新增纯函数 `sanitizeAvgTick(double)` 做有效性规约，
+ 返回 0/负数/NaN/Inf 一律写 `-1` 并标 unavailable（原实现把 0 原样写下，
+ `/ps` 渲染绿色 `0.00ms`、报告写 `MSPT (avg): 0.00 ms`）；
+- 三级 `collectMSPT_TPSFallback`：**刻意不标**，理由写进方法 javadoc。三条路径的失败语义不同：
+ 前两条是"本该采到却采到坏数据"=故障；本条是"服务端没有这个 API / 满 TPS 时公式按定义无意义"
+ =能力缺失。纯 Spigot 服上本条是唯一路径，标 unavailable 会让一台满 TPS 的健康服
+ 永远显示「MSPT 采集失败」，把"这个端本来就不提供"谎报成"插件坏了"。且满 TPS 时
+ `msptAvg = -1` 已让 `msptAlertLevel` 返回 `NO_VERDICT`（第三道闸门），无需靠 unavailable 保护。
+- 新增 `markMsptCollectFailed`：只写 `unavailable`（+ 启动/重载 10 秒宽限期内同时写
+ `warmingUp`，Paper 启动后头一两轮 `getTickTimes()` 确实是空数组）。**不写 `disabledModules`**
+ ——那是"服主显式关掉"，采集失败不是他的选择，写错会让 status 显示「已禁用（config …=false）」。
+
+**「采集坏了却报已恢复」的风险核查**：方向恰好相反。`AlertService` 第 3 步把
+`module ∈ unavailable` 读作 `moduleDown`：不算干净周期、**不宣布恢复**，只累计无结论时长，
+超时转 unknown（`alert.log.module-down`）。标 unavailable 是把"消息消失"从"故障恢复"
+改判成"不知道"。已读 `ALERT_LEVEL_NO_VERDICT` 与 `moduleDown` 两条分支确认无回退路径。
+
+**P2-S2：`msptAvg == 0` 被当真实读数发出**
+
+按 `check-sentinels.mjs` 的 `SENTINEL_AND_ZERO_BOTH_BAD`（MSPT 的 0 不可信）把判据收紧：
+
+- `MetricsTextRenderer`：`raw < 0` → `!(raw > 0)`（顺带挡住 NaN）；
+- `ReportGenerator`：HTML 卡片与 TXT 报告的 `snap.msptAvg < 0` → `<= 0`（0 原本走 else 分支
+ 印成 `0.00 ms` 的绿色"极快"）。
+
+**绕过算子表的两处硬编码（与 P0-A 同类：第五份副本）**
+
+P0-A 把 `ThresholdColors` 改成从 `ThresholdOperator` 派生之后，仍有**两处自己写比较**。
+它们的数值与算子表当时恰好一致，所以没有任何"看行为"的测试能发现——只有改表的那天才会露馅。
+
+- **`/ps entities` 的告警比较**（`PerfScopeCommand` 原 `if (alertEntities > criticalThreshold)`）：
+ 用的是手写 `>`，与 `ENTITIES_GLOBAL` / `ENTITIES_WORLD` 当时的 STRICT 数值相同。
+ 现在判定改调 `ThresholdOperator.Rule#levelOf`，本段只保留"取哪个阈值"（世界覆盖 or 全局）
+ 与"取哪条规则"（有覆盖走 `ENTITIES_WORLD`，否则 `ENTITIES_GLOBAL`）。
+ 抽出包级静态方法 `entityAlertLevel(...)` 以便直接驱动**合成规则**——
+ 一条 `INCLUSIVE` 规则下"恰好等于阈值"必须越界；若实现又写回 `>`，边界那一格会翻。
+ **行为变更**：默认配置下逐点相同（都是 STRICT）；仅当算子表被改成闭区间时才跟随，
+ 而这正是本次要保证的性质。
+- **HTML 报告趋势图 Y 轴标签**（`ReportGenerator` 原硬编码 `20.0/15.0/10.0/5.0/0.0`）：
+ 那串数字只是刻度，却从没跟着 `tps.*_threshold` 走过——服主把 critical 改成 17 之后，
+ 图上没有任何一处提到 17，柱子的**颜色**跟着 config 变而**刻度**不跟，等于对着错误的尺子看线。
+ 取法（三种候选，选了第三种）：
+ 1. 五档均分到 critical → 15 时变成 `15.0/11.25/7.5/3.75/0.0`，四个小数、三条无意义刻度；
+ 2. 最大值固定 20 但把刻度换成阈值 → 刻度间距不等（20/18/15/10/5/0），柱子对不齐就失去线性关系；
+ 3. **刻度固定为 20 的五等分（与旧版逐位相同）+ 阈值另画虚线参考线 + 一行图例标注数值与比较符**。
+ 参考线位置 = `阈值/20*100`，与柱高 `tps/20*100` 同一把尺，所以"柱顶越过线"就等于"读数越界"；
+ 改 config 时**线动、刻度不动**。比较符取自 `ThresholdOperator.TPS`（低值差严格 = `<`），
+ 不在模板里再写一遍。越界阈值（合法上限 20.5 的 `20.2`）不画线（画在图顶会被读成"阈值就是 20"），
+ 但图例文字照常给出真实数值。
+ 新增 i18n 键 `report.html.chart.tps-critical` / `report.html.chart.tps-warn`。
+
+**P0-S1：`/ps` 趋势条把冻结的 TPS 0 画成灰色 "?"**
+
+`showTPS` 的趋势循环判的是 `unavailable.contains(MODULE_TPS) || tps <= 0`。但 `tps1m`
+**没有 -1 哨兵**（采集层直接写 `Bukkit.getTPS()`），`0` 是服务器完全冻结时的真实读数。
+后果是同一屏自相矛盾：TPS 行（`formatTpsComponent(0)` → 红色 `0.0`）、告警层、导出报告
+全部判 critical，**唯独趋势条把那一个 0 画成灰色问号**——最该被看见的读数在趋势里变成了
+"没数据"，恰好把事故现场抹掉。
+
+修法：判据拆成两支，只有模块不可用才画 `?`；真实 0 走 `tpsTrendBucket` 正常分档
+（`levelOf(TPS, 0)` → CRITICAL → 桶 0 → `!`），与报告层 HTML 趋势柱
+（`ReportGenerator` 只在 `MODULE_TPS` 不可用时画灰矮柱）同口径。
+`tpsTrendBucket` 本身无需改动——它已把 `<= 0` 归 0 档并有测试钉住
+（`ThresholdColorsTest#tpsTrendBucketMapping`）。
+
+**P0-T：`/ps` 逐世界段与 `/ps world` 的假 0**
+
+三处：
+- `showAll` 的逐世界循环：四个字段无条件 `getOrDefault(name, 0)`，且实体 0 会被
+ `ThresholdColors` 判 GOOD **染成绿色**——"实体模块采集失败"在屏幕上表现为
+ "这个世界的实体数很健康"；
+- `showWorld` 整个方法**完全不查 `unavailable`**，四处 `getOrDefault(..., 0)`；
+- 同屏上方的实体总计行已经打「不可用」却不 return，于是"上一行不可用、下一行实体 0"。
+
+修法：抽出纯函数 `worldMetricOrUnavailable(unavailable, module, byWorld, worldName)`
+（模块不可用 → `null`，调用方渲染「不可用」/「预热中」），每列按**所属模块**独立判，
+与报告层 `ReportGenerator#htmlCell(unavailable, value)` 同构。实体总计行保留"不 return"
+并写明理由（下方还有区块/TE/内存等独立模块，不能一起吞掉）。
+`showWorld` 的世界内玩家数是实时查的、不是快照字段，未改动。
+
+**P0：显示层颜色与告警层级别差一整档（`ThresholdColors` 改为从算子表派生）**
+
+`ThresholdColors.levelOf` 自己写闭区间（TPS `<=`、其余 `>=`），而采集层走
+`ThresholdOperator` 的算子表（TPS/MSPT/实体/区块严格比较）。当时的说法是"有意的早预警"：
+读数恰好等于阈值时颜色先变、告警随后到达。**但它不是早一格，是差一整档**——
+`tps1m == 15.00`（默认 critical 阈值）时展示层判 `CRITICAL`（红），采集层因为
+`15.00 < 15.00` 不成立只判 `WARNING`（黄）。`ThresholdColors` 类注释自己承认
+"是唯一差两档的"，而 README 承诺的只是"随后到达"——README 把这件事说小了。
+
+修法：`ThresholdColors` 不再自己写比较符，每个指标都调 `ThresholdOperator` 的规则
+（`Rule#levelOf` / `SingleTier#trips`）。本类只剩三件自己的事：数值哨兵、按世界取哪组阈值、
+档位 → 颜色/CSS。
+
+**行为变更（会对可见输出造成变化，非纯重构）**：读数恰好等于阈值时颜色不再提前变。
+`entities = 20000` 从"已变黄"改为"仍绿"、`tps = 18.0` 从"已变黄"改为"仍绿"、
+`tps = 15.0` 从"已红"改为"变黄"（与告警的 WARNING 同级）；`mspt = 50`、`chunks = 15000`
+同理从红降为黄。MEMORY / PLAYERS 不受影响（两档本来就是闭区间）。趋势字符
+（`tpsTrendBucket`）随 `levelOf` 一起移动，18.0 不再提前变成 `":"`。
+README.md / README-EN.md 的"彩色 UI 面板"那一条已改成事实描述。
+
+**代理侧（PerfScope-Velocity）：闭合性反转成新的分裂源，已改回严格**
+
+上一节把后端展示层从闭区间改成严格比较之后，代理侧那份**闭区间立刻变成新的分裂点**——
+它与 fix3 修的方向正好相反：`tps = 15.00` 后端口令为 WARN（黄）、代理仍是 CRITICAL（红），
+`tps = 18.00` 后端 GOOD（绿）、代理 WARN（黄）。也就是 fix3 想消灭的
+「同一份数据两个面板颜色不同」重新出现了，只是换了方向。
+
+**为什么改代理而不是改后端算子表**：算子表是告警行为源。把 `entities` 改成闭区间会让
+「恰好 30000 个实体」的一批服务器突然开始报 critical（`config.yml` 明写 20000/30000 是
+"上界留余量"取的整数），那是远超阈值口径修复范围的生产行为变更，还会推翻
+`ThresholdOperatorBehaviorTest` 的四点表与 M39/M48/M54–M57 五条变异。代理是只读聚合面板、
+阈值硬编码、改动面小。已在代理仓库 `1.4.5-SNAPSHOT-fix4` 段记录。
+
+**P0-E：`network` 登记失败仍打「已启用**
+
+`SummaryPublisher.register()` 是 `void`，内部 `catch` 吞掉异常后<b>正常返回</b>；
+`PerfScope#startNetworkPush` 紧接着<b>无条件</b>打一条 info「跨服摘要已启用」。
+控制台的形态是：上一条 warning「登记跨服通道失败」，紧跟着 info「跨服摘要已启用：通道
+perfscope:summary，间隔 N 秒」——两条相邻，后一条更像结论，管理员会以为功能在跑，
+实际代理侧永远收不到任何数据。这与"空服所以代理侧没数据"在界面上完全无法区分。
+
+修法：`register()` 改为返回 `boolean`（`true` = 已登记；`false` = 抛过异常），
+失败原因留档到新增的 `registrationFailureReason()`；调用方按结果选日志——
+成功才打「已启用」，失败打「未启用：通道登记失败（原因见上一条 warning，
+/perfscope status 也会显示）」。`register()` 内部的 warning 保留（它是原因的第一现场）。
+不动 `shouldSend` / `buildReport` 的发送逻辑。
+
+**P0-F：三个可选出口在 `/status` 里完全隐身**
+
+修前 `PerfScopeCommand` 里 grep `prometheus|network` 命中 **0** 次；
+`PrometheusEndpoint.failureReason()` 与 `SummaryPublisher.channelRegistered()` 除定义处
+**零调用点**，而两者的 javadoc 都写着"给 /perfscope status 用"。
+`PrometheusEndpointHttpTest` 甚至有一条断言的注释写着 "failureReason() is what /status shows"
+——测试在为一个不存在的接线背书。三个出口失败后唯一的痕迹是启动那一瞬间的 warning，
+滚出控制台就再也查不到；而它们的失败形态全是"看起来没问题"（抓取方连不上 / 代理侧显示无数据 /
+本来没人看遥测）。
+
+修法：`/perfscope status` 末尾新增「--- 可选出口 ---」段，逐行给出
+
+| 出口 | 三态 |
+|---|---|
+| Prometheus | 未启用（`prometheus.enabled=false`）/ 已启动（地址 + 是否需鉴权）/ 启动失败（原因） |
+| network | 未启用（`network.enabled=false`）/ 已登记（通道名）/ 登记失败（原因） |
+| bStats | 已启用 / 已禁用（`general.bstats-enabled=false`）/ 已禁用（pluginId 未配置）/ 初始化失败（原因） |
+
+状态取自各模块的访问器；bStats 原本只有一个私有 `Metrics` 句柄（null 只能回答"没在发"，
+回答不了"为什么"），因此新增 `BstatsState` 状态位、`bstatsFailureReason` 与两个 getter，
+在 `startBstats()` 的四个出口各写一次状态。判定抽成纯函数
+`PerfScopeCommand#exportHealth(configured, running)`：**只要"配置说启用"而"实际没在工作"
+就是 FAILED**，不因"没记到原因"降级成 OFF——那正是 P0-E 的形状（配置 enabled、实际发不出数据，
+界面却说"未启用"，读者会以为是自己没开）。失败行下面补一条处理建议（端口 / 查控制台）。
+
+i18n：新增 21 个 `cmd.status.export.*` 键（中英对齐），`check-i18n --strict` PASS。
+
+**隐私开关失效：`general.bstats-enabled` 不在 `reload()` 的重建范围内**
+
+`reload()` 重建了 Prometheus / network / webhook / 日报，**唯独漏了 bStats**——遥测句柄只在
+`onEnable` 里创建。于是服主把 `general.bstats-enabled` 改成 `false` 再 `/perfscope reload`，
+遥测会继续发到下次重启为止。开关的字面意思（也是 README「数据披露」写的）是"关掉就不发"，
+实际语义变成"下次重启才关"，且没有任何提示。
+
+修法：新增 `reloadBstats()`，在 `reload()` 里 `startNetworkPush()` 之后调用。
+四象限抽成纯函数 `bstatsReloadAction(wanted, running)`：开→无句柄 = START、开→有句柄 = KEEP
+（不无谓重建：每次重建都会重读一次 `plugins/bStats/config.yml` 并换一个提交线程）、
+关→有句柄 = STOP（并打一条 `core.bstats.reload-stopped` 回执，明确"已经停了"）、
+关→无句柄 = REFRESH_STATE（只同步状态位，不打假回执）。
+关闭方向<b>真的停</b>而不是只提示"需重启"：这是唯一一个一旦被违反就构成隐私问题的开关。
+
+### Added
+
+- `MsptDegradationMarkingTest`（11 例）：三条路径的失败形态逐条靶点用例 +
+ "反方向"断言（TPS 反推**不得**进 unavailable）+ 预热窗口内外两支 + 子集契约自检。
+- `MetricsTextRendererTest` 增 2 例：`tps_fallback` 标签必须出现且 HELP 说明其为估算；
+ 0 必须整行不输出（含 HELP/TYPE 一并消失）。
+- `AlertCatalogTest` 增 4 例：估算标记出现在正文、实测无标记、标记中英都存在、`asEstimated` 幂等且不改其它字段。
+ 顺带修掉本类的一个**测试缺陷**：`@BeforeAll` 原本用 `Messages.load(null)`，
+ 该路径跳过模块合并，`AlertMessages` 里新增的键在这里永远"不存在"——估算标记静默不出现
+ 而断言照样通过。改用 `AlertFixtures.initMessages()` 走真实注册路径。
+
+- `EntityAlertLevelTest`（5 例）：默认规则四点表、**合成 `INCLUSIVE` 规则**必须命中边界（核心靶点）、
+ 世界覆盖阈值必须用覆盖值、`null` 不告警、接线检查（源码里不许再出现 `alertEntities > …Threshold`）。
+ 变异实测：把实现改回 `alertEntities > criticalThreshold ? 2 : …`，2 例变红。
+- `ReportTrendAxisTest`（8 例）：默认刻度逐位等于旧值、**改 config 后刻度不动**、
+ 参考线必须随 config 移动（75%/90% → 85%/95%）、图例数值与比较符、越界阈值不画线但保留文字、
+ 刻度算法边界与非法入参。变异实测：把刻度分母换成 15，3 例变红。
+
+全量 `mvn -B -ntp test`：863 例，0 失败（7 skip 为既有平台相关）。
+`check-sentinels.mjs` / `check-docs.mjs` / `check-velocity-thresholds.mjs` / `check-i18n.mjs` 均 PASS，
+新增 `check-threshold-operator.mjs`（含 `--selftest`）PASS。
+
+---
+
+**回归测试**
+
+`WorldMetricUnavailableTest`（12 例）：两个 P0 各一条靶点用例（TPS 0 必须是 `!`；
+模块不可用必须返回 `null` 而非 0）、"各列独立判模块"用例、以及两条**接线检查**
+（防止纯函数写对了但调用点改回裸 `getOrDefault`）。变异验证：把判据改回
+`|| tps <= 0` 杀 3 例、把"不可用返回 null"改回返回 0 杀 2 例，均 BUILD FAILURE。
+
+**门禁：`tools/check-velocity-thresholds.mjs`**
+
+这一族问题已经连续错了两轮（fix3 对齐到错误的参照物、fix4 把两侧改反），而**两侧各自的测试
+永远发现不了**——每个仓库只断言"我这里是多少"，没有任何东西同时看两边。所以加一条跨仓库门禁：
+
+- 真值是后端 `ThresholdOperator` 里的 `new Rule(...)`（读 `Direction` 与 `Comparison`）；
+- 被检方是代理 `NetworkRenderer.tpsCell` / `msptCell` 里**实际写的比较符**；
+- 两者不匹配即 FAIL，失败信息直接说出"恰好等于阈值的那个点会一边黄一边红"。
+
+刻意**不比阈值数值**：数值漂移是已知且 README 有写的（改后端配置需手动同步），
+闭合性漂移是无声的、破坏"颜色变了就等于告警已触发"这个承诺的。
+
+接入 `local-gate.ps1` 的 L1（代理仓库不在兄弟目录时降为 advisory，避免只 clone 后端时误红）。
+实测两个方向都能抓到：把代理的 `tps <` 改回 `<=` → FAIL；把后端的 `tps` 改成 `INCLUSIVE` → FAIL。
+
+**回归测试**
+
+`StatusExportsTest`（6 例）：`exportHealth` 三态（含靶点"配置启用却不在工作必须报 FAILED"）、
+`showStatus` 真的调 `showExports`、三个出口的访问器真的被读、`register()` 是 boolean 且调用方
+分支判断、`reload()` 真的调 `reloadBstats()`。
+`PerfScopeBstatsReloadTest`（5 例）：四象限各有断言 + "四格互不相同"自检
+（防止将来合并枚举让四条用例全部假绿）。
+
+变异验证（真改生产代码再跑，逐个确认变红）：① `if (summaryPublisher.register())` 改回裸调用
+→ KILLED；② `exportHealth` 的 FAILED 改成 OFF → KILLED；③ `bstatsReloadAction` 无条件返回
+REFRESH_STATE → KILLED（2 例）。
+
+全量 `mvn -B -ntp test`：849 例（含本轮新增的 11 例），0 失败（7 skip 为既有平台相关）。
+`check-i18n --strict` PASS（811 键）、`check-docs` / `check-readme-version` /
+`check-reload-rebuild` / `check-sentinels` / `check-config-compat` / `check-bstats-buckets` PASS。
+
+---
+
+### Changed
+
+**CPU 进入线收进算子表（第五族，不是例外）**
+
+`ThresholdColors` 有 CPU 分支，`ThresholdOperator` 原本没有对应规则（CPU 走
+`MetricsCollector.latched` 的迟滞状态机，没有 critical 档）。硬塞进两档的 `Rule` 会留下
+一个永远走不到的 critical 档，所以新增 `SingleTier`（方向 + 闭合性，只有一档）：
+`CPU_PROCESS` / `CPU_SYSTEM` 都是高值差、严格 `>`。于是**三处同源**——
+告警文案的 `CPU_ENTRY_SYMBOL`、`latched` 的进入判据、展示层的颜色，全部从同一条规则派生
+（此前模板、`latched`、`ThresholdColors` 各写一个 `>`）。CPU 仍只到 WARN（config 无 critical 键）。
+
+`ThresholdColors` 类注释的"四族差异"改成五族表，逐族写明"恰好等于阈值时是什么"。
+
+**测试：从"记录差异"改成"禁止差异"**
+
+`ThresholdBoundaryAsymmetryTest` 原职责是**钉住差异**（早预警语义），现在反过来：
+`displayAndCollectorNeverDisagreeAtTheBoundary` 对六条规则各取九个边界读数
+（阈值±0.01/±1、阈值本身、远离值），要求两层的档位**逐点相同**，差异集合必须为空
+（失败时打印整个不一致清单而不是第一条）。另配三条互补断言，防止"两层一致地都错"：
+严格族恰好等于阈值不越界、闭区间族恰好等于阈值越界、世界覆盖只换阈值不换算子。
+
+**allow-list 是空的**，并且原因写进了测试：唯一看似该进 allow-list 的候选是 CPU
+（闩锁有记忆、颜色没有），但差异只在"是否存在记忆"，不在边界位置——`80.00%` 两边都不越界、
+`80.01%` 两边都越界，所以它不是差异，不需要豁免（`cpuColourUsesTheSameEntryLineAsTheLatch`
+把这条写成了可失败的断言）。
+
+`ThresholdColorsTest` / `ReportCardLevelTest` / `ThresholdOperatorBehaviorTest` 的边界期望
+按新口径更新；`ThresholdOperatorBehaviorTest` 增 `cpuEntryLinesAreRecordedAsSingleTierRules`。
+全量 `mvn -B -ntp test`：832 例，0 失败（7 skip 为既有平台相关）。
+
+### Issues
+
 **发现但**本次未修**的第三处同类旁路（如实记录，不是"已收口"）**
 
 `grep` 全仓库「读数 `<比较符>` 名字带 threshold」后，除去算子表本身与诊断/配置两包的正当用法，
@@ -1809,12 +1827,6 @@ tps 的 `warning ≥ critical`——但那是**借另一条不变式间接成立
 4 条修前形状必须报、8 条邻近合法形状必须不报、5 条包范围断言。两个步骤都接进 `local-gate.ps1`。
 （写自检时它先抓到了自己的一个错误样本——把 `diagnose/` 的写法当成"必须不报"，
 而包过滤在形状匹配之外；于是把两者拆成独立断言。这恰好是自检存在的理由。）
-
-### Upgrade notes
-
-已有 Grafana 查询里 `sum(perfscope_tps)` 这类**跨服聚合**现在会多一维，
-需要写成 `sum by (server_id) (perfscope_tps)` 才保持原来的按服分组语义。
-精确匹配（`perfscope_tps{period="1m"}`）不受影响——Prometheus 是子集匹配。
 
 ---
 
@@ -1891,7 +1903,7 @@ MSPT 在 35–45 区间代理黄、后端绿，45–50 区间代理红、后端�
 
 ---
 
-## [1.4.5-SNAPSHOT-fix2] — 2026-11-21
+## [1.4.5-SNAPSHOT-fix2] — 2026-11-22
 
 > 同一版本线上新增 `network` 段：后端把一份极小摘要推给 Velocity 代理，
 > 由独立的代理侧插件（`Minecraft-server-plugin-PerfScope-Velocity`）一屏显示全网。
@@ -1964,8 +1976,7 @@ MSPT 在 35–45 区间代理黄、后端绿，45–50 区间代理红、后端�
 不报警」。那次改动只落到**告警段**（`showEntities` 末尾的 `entitiesByWorld.get(...)` 与
 `getWorldSettings`），**显示行漏掉了**。文档说改完了，代码里两个版本都没改。
 
-**评审文档给出的可证伪点**（
-§5「世界维度的视图在命令层手写过滤」，原文）：
+**评审文档给出的可证伪点**：
 
 > 在只有 world 一个世界的服务器上，`/perfscope entities world` 与 `/perfscope entities`
 > 输出的"总实体数"数值完全相同——证明该字段不随 world 参数变化（代码路径 :494-497 未引用 world）。
@@ -2742,7 +2753,7 @@ shields.io 转义后的版本（`--` → `-`）逐字比对。
 顺带把 `check-docs.mjs` 也接进 CI——它此前只在本地 gate 里跑，CI 从未执行过。
 
 **顺带修掉两处陈旧引用**：`SECURITY-EN` 的「支持版本」表还停在 1.3.x（现在安全修复落在 1.4.x）；
-`FAQ.md` 英文段与 PR 模板英文行指向中文文件，已改指 `-EN` 版本。
+ 英文段与 PR 模板英文行指向中文文件，已改指 `-EN` 版本。
 
 **版本号改用 `基础版本-SNAPSHOT-fixN`（对齐 sqkl520/dsh-fcl-android-launcher）**
 
@@ -3124,7 +3135,7 @@ Grafana 上这读作「服务器 TPS 归零、彻底冻结」——而真实原�
 
 ---
 
-## [1.4.3] — 2026-11-14
+## [1.4.3] — 2026-11-15
 
 > 本节是给使用者看的：只有**改了什么、有什么影响**。
 
@@ -3565,7 +3576,7 @@ MSPT 的 `<= 0` 保持不变：`msptAvg` 默认 -1，且每 tick 耗时不可能
 - **续读响应体会放大内存**。改用读取响应体后补了 4 KB 上限——旧实现的 `discarding()` 顺带保证了
  不会因远端返回巨大响应而 OOM，改成读取后这个保护必须显式补回。
 
-#### webhook 自检与限流
+**webhook 自检与限流**
 
 - **`/perfscope webhook status | test`**。三个国内平台的失败模式全是静默的（HTTP 200 + 业务码），
  服主唯一的观测渠道是"告警群一直没消息"，而"服务器健康所以没告警"和"告警根本没送到"看起来一样。
@@ -3582,7 +3593,7 @@ MSPT 的 `<= 0` 保持不变：`msptAvg` 默认 -1，且每 tick 耗时不可能
  `C + floor(60000/T)`。实测 3000ms + 容量 2 就是 22 条，会触发封禁；4000ms 才留出余量。
  - 被丢弃的条数在 `/perfscope webhook status` 可见——这是服主发现自己告警被节流的唯一信号。
 
-#### webhook 计数口径
+**webhook 计数口径**
 
 - **`webhookQueuedToday` 把没发出去的消息也记成"已排队"**。旧代码用
  `webhookQueued = wn.isReady()` 判断，而 `isReady()` 只回答"配置齐了没有"——
@@ -4041,11 +4052,10 @@ MSPT 的 `<= 0` 保持不变：`msptAvg` 默认 -1，且每 tick 耗时不可能
  未发布，与已发布内容区分；顶部加总说明。
 - **`versions/README.md`**：修正了三处与归档 JAR 实际内容不符之处。
  - 1.3.0 条目写着「11k 区块实测 p95 54→29ms、超 tick 周期 7.6%→0%」——这组数字在仓库
- 任何实测记录里都找不到。真实 A/B（
- §4.2，11,047 区块空闲服、同一 JAR 只改 `scan-shards`）是 **p95 33→30ms（噪声内）、
+ 任何实测记录里都找不到。真实 A/B是 **p95 33→30ms（噪声内）、
  max 78→41ms、超 1 tick 周期 2/300→0/300**。已改为实测值。
  - 键数写成 **724**，但 `check-i18n.mjs` 对 tag `v1.3.0` 源码实测是 **725**（
- v130-07-release-materials.md:34` 也记 724，属同源笔误）。已改为 725 并标注来源。
+ :34` 也记 724，属同源笔误）。已改为 725 并标注来源。
  - 表格每行的 GitHub Releases 链接单独占一行且无 `|`，markdown 会把它渲染在表格外。
  已合并进同一单元格。
  - 补上「1.3.0 归档早于 v1.4 的 Prometheus 工作」与「为什么 `target/` 里也有一个同名
@@ -4062,7 +4072,7 @@ MSPT 的 `<= 0` 保持不变：`msptAvg` 默认 -1，且每 tick 耗时不可能
 > 本节是 1.3.0 这一版**自身**的变更汇总，内容与其发布包一致，按影响面从大到小排列。
 > 过程性记录在上层工作区 ，不在本仓库。发表于 tag `v1.3.0`，此后累积的改动见上方 `[1.4.0]`。
 
-> **背景**：采用  的五波次审计流水线，对全仓 35 个源文件做了一轮
+> **背景**：采用 的五波次审计流水线，对全仓 35 个源文件做了一轮
 > 「侦察 → 审计 → 复核 → 修复 → 验收」的对抗式审计。24 个审计实例（6 切片 × 4 维度）
 > 共产出 160 条带证据的发现，经 8 个复核实例（6 Skeptic + Devil's Advocate + Arbiter）
 > 撤销 25 条、降级 66 条、合并 10 组，最终收敛为 9 个修复单元。
@@ -4079,16 +4089,16 @@ MSPT 的 `<= 0` 保持不变：`msptAvg` 默认 -1，且每 tick 耗时不可能
 > **背景**：五波次审计的 各早期批次 / 收尾批 / 本批验收都已跑完，但仍有
 > 一批「如实记录但未消解」的欠账。本段把它们逐条清完，不再留「环境不具备」这类悬空项。
 
-> **背景**：本批与收尾批此前**没有走本批验收**（见下段 Notes 的门控缺口声明）。
+> **背景**：上一批与早期批次此前**没有走本批验收**（见下段 Notes 的门控缺口声明）。
 > 2026-11-04 补派独立验收实例 `verify-r2`，用 `git archive HEAD` 基线类 + 工作树类
 > 双编译，对每条 finding 跑同一份探针做 A/B 对照（仓库外 `%TEMP%/verify-r2/`，零 git 写操作、
 > 零源码修改、未启动服务端）。
-> 产出 `round1-05-verify-r2-fix-01.md` / `round1-05-verify-r2-fix-02.md` /
-> `round1-05-verify-decisions.md` 三份记录。
+> 产出 / /
+> 三份记录。
 > **结果：18 条 PASS，1 条 FAIL，1 条 VERIFICATION_INSUFFICIENT**。
 
 > **背景**：本批结束时剩 6 条 `待办` 无法由 Agent 自行定夺（`A1`–`A6`，见
->  §A）。作者于 2026-11-04 逐条拍板，
+> §A）。作者于 2026-11-04 逐条拍板，
 > 本段记录 5 条需要改代码的落地结果 + 1 条仅订正注释。
 > **本批不改变任何规则判据的数值语义**，只消除「代码做的与注释/文案说的不一致」。
 
@@ -4102,7 +4112,7 @@ MSPT 的 `<= 0` 保持不变：`msptAvg` 默认 -1，且每 tick 耗时不可能
 > **背景**：本批独立审计（57 份产物，179 条原始发现 → 9 个修复单元，8/8 PASS）
 > 遗留 4 项 `HUMAN_DECISION_REQUIRED`。本文档段落记录其中两项的执行结果。
 
-> **背景**：`EXECUTION-PLAN.md §5` 把 ROADMAP V2.0 全部条目（Prometheus / Grafana / PAPI /
+> **背景**：`EXECUTION- §5` 把 ROADMAP V2.0 全部条目（Prometheus / Grafana / PAPI /
 > GUI / 英文包 / LLM）冻结在「出现真实用户信号前」。这个约束本身合理——别在没人用的时候
 > 做没人要的东西——但"信号"从哪来、怎么量，一直没有定义。bStats 是把口头需求变成可验证
 > 数字的最低成本手段：它不面向用户，却是路线图排期的唯一客观依据。
@@ -4380,7 +4390,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
 
 - 修法：**判档前先按目标精度四舍五入**，用舍入后的值判档 → `"1.0 MB"` / `"1.00 GB"`。
 - **两份同构副本同改**：`ReportGenerator.formatBytes` 与 `PerfScopeCommand.formatBytes`。
-- 该条在全部 04/05 波次产物里**零命中**——它只存在于 `round1-final-report.md` §5.3，
+- 该条在全部 04/05 波次产物里**零命中**——它只存在于 §5.3，
  而那张表后来被标注「不再作为待办清单」，等于连带把它注销了。
 
 - **`actionbar-04`**：TPS 不可用时仍追加 Folia 的 `" gr"` 口径标记，得到
@@ -4442,9 +4452,9 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
 `diag.DIAG-TPS-PERSIST.detail`）× 双语。
 **其余 675 个键逐字节相同**——`mergeModules` 的返回类型改动对渲染零影响。
 
-证据落盘：`round1-05-verify-supplement.md` §2。
+证据落盘： §2。
 
-**运行时残留风险的四条探针闭合（`round1-05-verify-residuals.md`）**
+**运行时残留风险的四条探针闭合（）**
 
 本批验收有 4 条风险标为 `satisfied: false`（只读代码、未实跑）。本批用运行时探针逐条跑完。
 
@@ -4565,8 +4575,8 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
  触发一次报告生成。HEAD 基线删掉 3 个（含 `perfscope-notes.txt` 与 `perfscope-2026.html`），
  修复后只剩合法的 `perfscope-2020-01-01_00-00-00-000.txt` 被删。
 
-- **`tools/` 内的 AI 署名残留与历史 bundle 已隔离**（红队 A2）。`github-support-request-draft.md`、
- `orphan-commit-removal-record.md` 含 `Co-Authored-By: Claude` 原文与孤儿 commit SHA，
+- **`tools/` 内的 AI 署名残留与历史 bundle 已隔离**（红队 A2）。、
+ 含 `Co-Authored-By: Claude` 原文与孤儿 commit SHA，
  另有 2 个各 1.5 MB 的完整 git 历史 bundle。全部移入 `tools/_internal/`（带 README 说明禁止公开），
  公开目录已零残留。**这是本批唯一真正不可逆的风险**——代码可回滚，公开出去的 git 历史不能。
 
@@ -4586,7 +4596,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
 - **`static-gate` / `fingerprint` / `release` 三个 job 此前从未提交**（红队 C6）。工作树有 4 个
  job，git HEAD 只有 1 个。
 
-- **`pom.xml` 新增 `project.build.outputTimestamp`**（红队 A3）。此前两次 `全量构建`
+- **`pom.xml` 新增 `project.build.outputTimestamp`**（红队 A3）。此前两次 `全量构建 package`
  源码零改动却产出不同 sha256（zip 元数据带各自时间），使「归档 JAR 与源码一致」这条验收
  **永远无法达成**——而它正是 1.2.1 事故（发布包落后 6 个提交、缺整个 i18n）的唯一防线。
  实测修复后连续两次构建 sha256 完全相同。
@@ -4629,7 +4639,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
 - `test/report/FormatBytesTest`（4 个用例）：锁住 `1048575 → "1.0 MB"`、
  `1073741823 → "1.00 GB"`、正常值不回归、负数容错。
 - `DiagnosticEngineContractTest` 等既有测试继续全绿。
-- **实测**：`全量构建` → **20 tests, 0 failures, 0 errors**。
+- **实测**：`全量构建 package` → **20 tests, 0 failures, 0 errors**。
  `PerfScope-1.2.1.jar` 324945 字节；i18n 683 键（`cmd.actionbar.stale` 新增后仍 683，
  因 `never looked up` 计数从 120 降到 118，说明新键已被真实引用）。
 
@@ -4654,7 +4664,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
  - **一条踩坑记录**：`MetricsCollector.history` 是 `final` 字段，`Unsafe.allocateInstance`
  不会初始化它；走真实构造器又会触发 `ServerCompat` 的 `Bukkit` 静态初始化，在无服务端的
  单测进程里必然 NPE。用反射直接写 `final` 字段才两全。
-- **实测**：`全量构建` → **16 tests, 0 failures, 0 errors**。
+- **实测**：`全量构建 package` → **16 tests, 0 failures, 0 errors**。
  产物 `PerfScope-1.2.1.jar` 324502 字节，`unzip -l | grep -ci junit` 命中 **0**
  （测试依赖未进 shade 产物）。
 
@@ -4755,7 +4765,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
  `MSPT: Disabled (config mspt.enabled=false)`。依赖 `health` 做监控抓取的下游会对
  按配置正常运行的服务器永久报异常。
 
-- **规则 10 的局限（必须如实记录）**：CLAUDE.md 规则 10 要求涉及阈值/迟滞/窗口的改动
+- **规则 10 的局限（必须如实记录）**： 规则 10 要求涉及阈值/迟滞/窗口的改动
  用真实采集序列（≥30 分钟）回放确认。**仓库内没有任何真实采集的 CSV 数据，也没有运行中的
  服务器**，故本轮只验证了「钳制逻辑在边界值下是否正确」，**未验证修正后参数在真实负载下的
  行为**。不得据此声称做过实测。
@@ -4802,7 +4812,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
  `report.common.mspt.collect-failed` 等），`en`/`zh` 键集完全对齐（`only_in_en=[]`、`only_in_zh=[]`），
  `tools/check-i18n.mjs` PASS（0 error / 0 warn）。
 
-- **实测**：`全量构建` → **29 tests, 0 failures, 0 errors**。
+- **实测**：`全量构建 package` → **29 tests, 0 failures, 0 errors**。
  `PerfScope-1.2.1.jar` 327388 字节，`unzip -l | grep -ci junit` → **0**。
 
 - **i18n**：**688 键**（新增 `run.compat.task-cancel-failed`、`cmd.trend.skipped-lines`、
@@ -4834,7 +4844,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
  必须做**行级**比对。
 
 - **`f-s03-logic-04` 仍 `VERIFICATION_INSUFFICIENT`**：改动方向正确且两个既有拦截未被削弱
- （6 场景 A/B 全绿），但 `CLAUDE.md` 规则 10 要求的 ≥30 分钟真实 1Hz 序列回放仍未做。
+ （6 场景 A/B 全绿），但 规则 10 要求的 ≥30 分钟真实 1Hz 序列回放仍未做。
  验收**主动核查了 `%TEMP%` 下的 8 个 CSV，确认全是合成夹具**（时间戳大量重复、`tps` 恒 20.0），
  不能顶替真实数据。
 
@@ -4848,7 +4858,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
  - 注释改写为「两个判据地位对等」，并记录不选 AND 的理由。**规则语义零变更**。
 
 - **总改动**：6 个源/文档文件 + 1 个配置文件，`git diff --stat -- src/main/resources README*.md`
- 实测 `16 files changed, +469/-117`（含 本批遗留），`全量构建` 构建通过，
+ 实测 `16 files changed, +469/-117`（含 本批遗留），`全量构建 package` 构建通过，
  `PerfScope-1.2.1.jar` 323393 字节。
 
 - **静默接管与复燃抑制分支漏写冷却表**（`f-s01-logic-02`，MEDIUM）。
@@ -4891,7 +4901,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
 - **`coverageProblem` 的中位间隔取上中位数**（`f-s03-logic-04`，LOW）。
  偶数个 gaps 改为中间两值均值。探针：场景 A（1,1,1,100,100,100，span=303s）旧 SKIP 误判 → 新 PASS；
  等距/挤在 1s 内/条数不足三种既有拦截未削弱。
- - **残留**：只用合成轨迹验证；CLAUDE.md 规则 10 要求的 ≥30 分钟真实序列回放未做（仓库无真实 CSV）。
+ - **残留**：只用合成轨迹验证； 规则 10 要求的 ≥30 分钟真实序列回放未做（仓库无真实 CSV）。
 - **`validateWorldNames` 的 `catch(Throwable)` 分支零日志**（`f-s03-err-02`，LOW）。
 - **`DiagnosticEngine` 不覆盖 `StackOverflowError`**（`f-s03-err-04`，LOW）。
  新增 `catch (StackOverflowError)` 记入 skipped + WARNING；**有意不收 OOM**（javadoc 同步说明）。
@@ -5051,7 +5061,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
  比的是"相邻两个 1Hz 样本的差"——在 σ≈12 的机器上 `P(|Δ|≥8)=13.6%`，300 秒内必然触发，抑制形同虚设。
  改成"上次推送值"作基准后**反而更差**（随机游走的差随 √Δt 单调增长，σ=12 时 59 条/6h）。
  最终方案是**与滑动窗口均值比较**：均值把噪声压到 σ/√60，同时完整保留系统性漂移。
- 实测三个基准在 8 类轨迹上的对比见  §7。
+ 实测三个基准在 8 类轨迹上的对比见 §7。
 - **`alerts.refire-min-interval-seconds` 是死配置**（红队 D4）：声明并解析校验，但全文无读取点，
  复燃窗口实际用的是 `cooldown-seconds`。现已接上——复燃判定使用该键，与冷却语义解耦。
 - **`flap-window-seconds` 会被 `cooldown-seconds` 静默截断**（红队 D3）：`lastResolvedAt` 的保留期
@@ -5095,7 +5105,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
 | `f-s06-contract-07` | LOW | 关闭报告执行器的 javadoc 悬空，被历史写线程 javadoc 顶替 | 纯文档，但需逐段核对三处 javadoc 归属 |
 | `f-s02-logic-04` | LOW | `trend` 天数上界取自文件保留天数，回落内存环时环只有 24h | 需先定义「持久化不可用时 trend 该报几天」，属产品裁决 |
 
-**这 10 条全部已登记在 `round1-05-verify-coverage.md`，带 `file:line` 与失败场景。**
+**这 10 条全部已登记在 ，带 `file:line` 与失败场景。**
 本批不修的理由都写在上表，没有一条是「忘了」。
 
 ---
@@ -5128,9 +5138,9 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
 - `versions/` 目录只增不删，1.2.1 及更早的归档保留原样，不会因本次发布被覆盖。
 
 > **开发计划文档索引**（均在上层工作区）：（愿景 + 49 条条目 + 35 条验收标准）、
-> `V1.1_DEV_TASKS.md`（15 个 P0 逐项拆解）、`V1.2_DIAGNOSTIC_RULES.md`（37 条诊断规则）、
-> `V1.3_ALERT_SPEC.md`（告警中心规格，30 个配置键）。
-> **审查报告**：（15 份并行审查 + 总合成 `v11-review-SYNTHESIS.md`）。
+> （15 个 P0 逐项拆解）、（37 条诊断规则）、
+> （告警中心规格，30 个配置键）。
+> **审查报告**：（15 份并行审查 + 总合成 ）。
 > **测试报告**：。
 
 ---
@@ -5141,8 +5151,8 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
 
 > **本版主题「说真话」**：不新增功能（仅 `/status`、`/alerts` 两个"让插件自己可见"的命令），
 > 全部改动是把 v1.2.0 里**说错/说假/静默失败**的地方改对。
-> 来源：第二轮 14 路对抗复核（）+
-> 重写执行计划（、`WAVE9A-REMAINING-PLAN.md`）。
+> 来源：第二轮 14 路对抗复核+
+> 重写执行计划。
 
 **给升级者的一句话**：如果你之前觉得「这插件报的数和实际对不上」「配了不生效」「诊断结论像模板」，
 这一版基本都是在修这些。**升级前请备份 `plugins/PerfScope/` 目录**（配置会自动补 `config-version` 并备份旧文件）。
@@ -5191,7 +5201,7 @@ TPS/MSPT——比不显示更误导，运维看不到掉线信号。
 **实机验证**：`release-check -WithServer` **12/12**；场景 boot 6/6、surface 37/37、config 11/11、
 alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9、i18n 7/7、report 10/10 全绿。
 （以上场景为 **Paper 1.21.4**；9C-1 为 **Paper 1.20.4**；9B-3 的 Folia 分支与 9C-2 的分支语义仍**未实机验证**，
-见  顶部状态声明。）
+见 顶部状态声明。）
 
 ---
 
@@ -5454,7 +5464,7 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
 - **9A-24-6 清理游离 plugin.yml 副本**：删除未跟踪的 `./plugin.yml` 与
  `src/main/java/cn/perfscope/plugin.yml`（version 硬编码 `1.2.0`，与 `${project.version}` 过滤会漂移）。
 
-- **9A-23 上架材料包从 v1.1 升到 v1.2 口径**（）：
+- **9A-23 上架材料包从 v1.1 升到 v1.2 口径**：
  版本占位全部改 v1.2.0；三处"不做历史持久化 / 回答不了昨晚卡不卡"改为如实描述
  （内存 24h 环 + 按天 CSV + 默认保留 7 天 + `/trend` 跨重启可查）；子命令数 18 → **23**
  （按 `PerfScopeCommand` switch 分支去重计数，Tab 补全同步 23 项）；新增
@@ -5466,7 +5476,7 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
 
 ---
 
-## [1.2.0] — 2026-10-18
+## [1.2.0] — 2026-10-19
 
 > **发布概要**（面向用户剪裁；逐波次开发流水见下方各段）：
 > **本版主题「找得到」**：从"看得见的数字"升级为"定位到根因与坐标 + 记得住历史 + 触达离线的人"。
@@ -5491,7 +5501,7 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
 > （V1.2 规则表 37 条按复核 B 论点 7 缩编为首批 5 条高置信规则；"规则即对象注册表"实现）。
 > **状态：全部落地；编译 构建通过；实机 9/9 全绿。**
 
-> **主题：把"哪类实体多"下钻到"去哪个坐标看看"**（V1.2 规则表 D-ENT-04 / §5 + `WAVE8C-DESIGN.md` 契约）。
+> **主题：把"哪类实体多"下钻到"去哪个坐标看看"**（V1.2 规则表 D-ENT-04 / §5 + 契约）。
 > 复核 C 证据：LagTrace（0★）做过同方向没做成——执行质量即差异化；早期批次 中不依赖真实信号的首选项。
 > **状态：全部落地；编译 构建通过；实机 9/9 全绿（含回归核对）。**
 
@@ -5583,7 +5593,7 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
 
 ---
 
-## [1.1.0] — 2026-10-11
+## [1.1.0] — 2026-10-18
 
 > **发布概要**（面向用户剪裁；逐波次开发流水见下方各段）：
 > **本版是 v1.1 + v1.2 核心重构成果的合体发布**。要点：
@@ -5594,25 +5604,24 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
 > - **分发准备**：AGPL-3.0、CLA、bStats、发布冒烟门禁与 CI。
 > - **验证**：9 个 testharness 场景、**91 条真机断言全绿**（详见 ）。
 
-> **主题：从"看得见"到"记得住、喊得醒"**（`critique-SYNTHESIS.md` 第 2 层 + `WAVE7-DESIGN.md` 设计契约）。
+> **主题：从"看得见"到"记得住、喊得醒"**（ 第 2 层 + 设计契约）。
 > 严格串行三批（文件重叠不可并发）：7A 历史环形缓冲 → 7B+7C 结构化 Alert + 告警收敛 → 7D 日摘要 + webhook。
 > 7B+7C 与 7D 两个 agent 先后因基础设施 API 故障中断——**7B+7C 工作已全部落盘（核验通过）；
 > 7D 未落盘任何内容，由维护者接管亲手完成**（契约全文见设计文档）。
 > **状态：全部落地，编译 构建通过；实机验证（早期批次 V）见下。**
 
-> **主题：上架前的地基**（`critique-SYNTHESIS.md` 第 1 层 + `POST-CRITIQUE-FIX-PLAN.md` 早期批次）。
+> **主题：上架前的地基**（ 第 1 层 + 早期批次）。
 > 3 agent 并行（许可/文档 / 上架材料 / bStats+门禁）+ 维护者对外信息修正，维护者统一收口。
 > **状态：全部落地；实机验证通过（release-check -WithServer 12/12，含 server boot+surface 真实 Paper 断言）**。
 
-> **主题：四路对抗性复核后的发布前加固**（ 裁决的第 0 层：
-> 发布前不写新功能，先把"可发布状态"备好）。4 个 agent 并行（文件互斥：调度层 / 配置文档 /
+> **主题：四路对抗性复核后的发布前加固**。4 个 agent 并行（文件互斥：调度层 / 配置文档 /
 > 测试基建 / 命令层），维护者统一收口。修复计划全文：。
 > **状态：全部落地，编译 构建通过，字节码级复验通过**（含维护者对 W5-A 中断产出的接管核验）。
 
 > **主题：阈值/配色硬编码清零（A8）**。早期批次 审查遗留欠账之一——「A8 阈值硬编码不读 config」
 > （当时刻意押后，避免与 15 项 S 级修复打架）——在本波清理：新增统一阈值色阶工具类
 > `ThresholdColors`，命令层与报告层的硬编码色阶全部替换为读 `config.yml`。
-> **状态：编译验证已通过**（`全量构建` + `package -DskipTests` 双 构建通过；34 处调用点签名全部匹配、零修复、零残留；6 条行为变更逐条确认落地；早期批次 修复项无一被破坏）；
+> **状态：编译验证已通过**（`全量构建 compile` + `package -DskipTests` 双 构建通过；34 处调用点签名全部匹配、零修复、零残留；6 条行为变更逐条确认落地；早期批次 修复项无一被破坏）；
 > 本波同时含「规格债回写」文档工作（见 Notes）。
 
 > **主题：审查后修复**。v1.1 三个开发波次完成后，用 **15 个并行审查 agent** 做了一次全量体检
@@ -5832,7 +5841,7 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
  - ConfigManager 新增 `parseHhMmMinutes`（容忍 "8:00"；配置校验与 Summary 共用同口径）。
 
 - **W6A · CLA 落地**（上架硬前置：无 CLA 时首个外部 PR 即永久锁死双许可）：
- - `CLA.md`（新，中英双版本、以中文为准）：贡献者保留版权，授予维护者永久/全球/非独占/免版税/
+ - （新，中英双版本、以中文为准）：贡献者保留版权，授予维护者永久/全球/非独占/免版税/
  不可撤销的版权许可；**第 2.3 条显式写明再许可权含闭源/商业许可证**（双许可之门）；Apache ICLA 式
  专利许可与防御性终止；原创性/雇主授权声明；顶部醒目"自拟模板、未经法律审阅"声明。
  - `CONTRIBUTING.md`（新）：PR 流程、构建要求、CLA 签署流程（首 PR 声明句 + 维护者记录）、行为期望。
@@ -5869,12 +5878,12 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
  - 枚举 `Metric { TPS, MSPT, MEMORY, CPU_PROCESS, CPU_SYSTEM, PLAYERS, ENTITIES, CHUNKS }` —— 指标维度；
  - `levelOf` 读 config 判定等级；`cssClass` / `colorOf` 映射展示色；`tpsTrendBucket` 统一 TPS 趋势分档。
 
--  **15 份并行审查报告 + 总合成**（`v11-review-SYNTHESIS.md`）：这是 v1.1 质量的主要
+- **15 份并行审查报告 + 总合成**（）：这是 v1.1 质量的主要
  证据链。累计下载 **34+ 份真实服务端工件**（Paper 1.16.5→26.3 / Folia / Purpur / Leaf / Leaves），
  字节码反编译 反汇编 + 隔离 ClassLoader 反射探针 + 真实 SnakeYAML/YamlConfiguration 探针。
  四份最重的取证：`metrics-collector`（MC-1，289 次工具调用）、`report-config-compat`（315 次）、
  `thread-safety`（231 次）、`compat-matrix`（**513 次**，47 触点全枚举）。
--  **`wave4-build.md` / `wave4-code.md` / `wave4-arch.md`**。
+- ** / / **。
 
 - **P0-4：`AlertService`（新包 `cn.perfscope.alert`）**：告警推送服务，消费采集侧已生成的
  `activeWarnings / activeCriticals`（**不做阈值判定**，阈值逻辑仍在采集层，避免双份真相源）。
@@ -5946,7 +5955,7 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
  Folia/reflect 符号。
  - fail-safe 语义保留：Folia 分支任何失败（含 LinkageError）记 severe + 返回 noop 句柄（功能停用），
  绝不降级 Bukkit 调度器（真 Folia 上必抛 UOE）。
- - **验证**：`全量构建 -DskipTests` 构建通过；字节码反编译 双查（SchedulerAdapter 常量池零
+ - **验证**：`全量构建 package -DskipTests` 构建通过；字节码反编译 双查（SchedulerAdapter 常量池零
  Folia/reflect 引用、FoliaSchedulerBridge 含全部直连字节码）。
 
 - **W5-D · 预热态与真故障文案区分**（依据：开放项 #4 / 复核 D 信任警察——两者输出同款"不可用"，
@@ -5968,7 +5977,7 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
  MSPT 窗口约 100 tick / 无自动处置）；⑤ 告警冷却 reload 不清空的已知行为注；⑥ 拒接清单摘要。
 - **W5-B · `.gitignore`**：`/versions/` → `/versions/*` + `!/versions/README.md`（git 规则：父目录被
  整体排除时无法重包含文件；`git check-ignore` 验证 jar 仍忽略、README 可入库）。
-- **W5-B · `PERFSCOPE-TEST-PLAN.md` 回填实测更正**：`/ps` 非有效别名（plugin.yml 只有 `pscope`/`perf`）；
+- **W5-B · 回填实测更正**：`/ps` 非有效别名（plugin.yml 只有 `pscope`/`perf`）；
  `report <非法格式>` 静默回退目标实测为 **TXT**（非 html）。
 
 - **W5-A agent 被会话中断，收尾由维护者接管完成**：其重构落地完整（反射归零、隔离桥成形），
@@ -6056,8 +6065,8 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
  ConfigManager 对应新增 5 个 ConfigData 字段（`alerts_enabled / alerts_console / alerts_in_game /
  alerts_cooldownSeconds / alerts_notifyRecovery`）；旧 config 缺键走默认值，多余键天然忽略。
 
-- **验证状态**：`全量构建` 构建通过（主编排亲测）；解包核实 jar 内 config.yml 已无三个死键、
- `alerts:` 段就位；code 审查 **PASS**（0 阻断，7 条非阻断观察，报告 `wave3-code.md`）。
+- **验证状态**：`全量构建 package` 构建通过（主编排亲测）；解包核实 jar 内 config.yml 已无三个死键、
+ `alerts:` 段就位；code 审查 **PASS**（0 阻断，7 条非阻断观察，报告 ）。
 
 - **未验证（运行时，留给测试服）**：告警三场景实测 —— 把 `tps.critical_threshold` 临时调到 25
  且 `cooldown-seconds: 10`，观察控制台 `[告警][严重] TPS 严重偏低: …` 与 OP 玩家红色推送、
@@ -6104,12 +6113,12 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
 - **三维测试（批次一）**：code 审查 **PASS**（0 阻断；5 条非阻断备案：节流缓存 Map 浅拷贝契约脆弱、
  `ConfigManager.config` 非 volatile 的 reload 窄竞态、`MODULE_SERVER` 被同步/异步两半共用同一
  unavailable 键、首周期 server uptime 瞬时 0、Folia 反射失败时降级 Bukkit 的兜底未包 try —— 均为边界项，
- 不影响验收）。报告：`wave2-batch1-code.md`。
+ 不影响验收）。报告：。
 
-- **工作区两层结构**：上级 `PerfScope/` 新增 `CLAUDE.md` / `AGENTS.md` / `rules/`（6 份，
+- **工作区两层结构**：上级 `PerfScope/` 新增 / / `rules/`（6 份，
  占位符已替换为 PerfScope 实际路径）/ `.claude/`（agents 5 个 mc-* + skills {prd, ralph} +
  workflows + settings.local.json）/ `.agents/` / `.codex/` / `.trae/`（旧路径修正）/
- （9 分类 + README 索引）/ `logs/` / `ralph/`（prompt.md + **prd.json 15 个 P0 story** +
+ （9 分类 + README 索引）/ `logs/` / `ralph/`（ + **prd.json 15 个 P0 story** +
  progress.txt + retries.json）/ `ralph-plugin/` / `ralph.sh`（脚本本就是两层感知设计，一字未改）。
  内层迁出全部过程产物，最终入库清单收敛为 8 项：
  `src/ pom.xml README.md README-EN.md CHANGELOG.md LICENSE .gitignore`（+ 本地 `target/ versions/`）。
@@ -6124,10 +6133,10 @@ alert 9/9、alertv2 6/6、diagnose 9/9、trend 10/10、history 7/7、hotspot 9/9
  （JAR 发布走 GitHub Releases，`versions/` 仅本地备份）；`git rm --cached` 移出此前入库的
  target/ 构建产物与 versions/ 历史 JAR（本地保留）；删除 maven-shade 副产物
  `dependency-reduced-pom.xml`。远程 `LICENSE.txt`（GPL）→ `LICENSE`（AGPL）。
-- **开发计划文档**：`ROADMAP.md`（愿景 + v1.0→v2.0 共 49 条条目 + 35 条验收标准 + 三条红线）、
- `V1.1_DEV_TASKS.md`（15 个 P0 逐项：**问题行号逐个核实** / 方法级修改规格 / 验证步骤 / 实施波次 /
- DoD / 测试矩阵）、`V1.2_DIAGNOSTIC_RULES.md`（三态健康模型 + SRS 0-100 评分 + **37 条诊断规则** +
- 趋势口径 + `/ps diagnose` 包大纲）、`V1.3_ALERT_SPEC.md`（Alert 值对象 + 五态状态机 + 防抖 +
+- **开发计划文档**：（愿景 + v1.0→v2.0 共 49 条条目 + 35 条验收标准 + 三条红线）、
+ （15 个 P0 逐项：**问题行号逐个核实** / 方法级修改规格 / 验证步骤 / 实施波次 /
+ DoD / 测试矩阵）、（三态健康模型 + SRS 0-100 评分 + **37 条诊断规则** +
+ 趋势口径 + `/ps diagnose` 包大纲）、（Alert 值对象 + 五态状态机 + 防抖 +
  4 通道载荷示例 + **30 个配置键** + 每日日报 + A1-A13 验收清单）—— 均归档于上级 。
 
 ### Removed
