@@ -336,15 +336,33 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME#v}"
-          POM=$(mvn -B -ntp -q help:evaluate -Dexpression=project.version -DforceStdout)
-          echo "tag=$TAG pom=$POM"
+          # 从刚构建好的 jar 里读 pom.properties，而不是 `mvn help:evaluate`。
+          #
+          # 为什么换：2026-11-29 的 v1.4.5-SNAPSHOT-fix5 发布 job 上，`mvn help:evaluate` 卡了
+          # 4 分钟然后 exit 1（那一步连 `tag=… pom=…` 都没打印，说明 mvn 本身先挂了），
+          # 而同一个提交的 main 分支 job 已经全绿。这一步要装的 maven-help-plugin 不在 setup-java
+          # 的缓存里，因此每次都是从公网现拉——多一个网络依赖，就多一种"发不出去"的姿势。
+          #
+          # 换成读产物自带的 META-INF/maven/**/pom.properties 之后：不新增任何下载，
+          # 而且校验的是**真正要发出去的那个 jar** 里记录的版本，比重新评估 pom 更贴近目标。
+          JAR=$(ls target/PerfScope-*.jar | grep -v original | head -n 1)
+          if [ ! -f "$JAR" ]; then
+            echo "::error::no jar produced by the build; cannot verify the version"
+            exit 1
+          fi
+          POM=$(unzip -p "$JAR" 'META-INF/maven/*/*/pom.properties' \
+                  | grep -m 1 -E '^version=' | sed 's/^version=//' | tr -d '\r')
+          echo "tag=$TAG pom=$POM jar=$JAR"
+          if [ -z "$POM" ]; then
+            echo "::error::no version recorded in $JAR (META-INF/maven/**/pom.properties missing)"
+            exit 1
+          fi
           if [ "$TAG" != "$POM" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match pom version $POM"
             exit 1
           fi
           # plugin.yml must agree too -- it is filtered from the pom, so a mismatch means the
           # resource filter did not run or the jar was assembled by hand.
-          JAR=$(ls target/PerfScope-*.jar | grep -v original | head -n 1)
           YML=$(unzip -p "$JAR" plugin.yml | grep -m 1 -E '^version:' | sed 's/^version:[[:space:]]*//')
           if [ "$YML" != "$TAG" ]; then
             echo "::error::jar plugin.yml version $YML != tag $TAG"

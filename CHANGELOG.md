@@ -20,6 +20,21 @@
 
 ### Fixed
 
+**发布流水线的版本校验会因一次公网下载失败而卡住 4 分钟，然后整条发布红**
+
+`v1.4.5-SNAPSHOT-fix5` 第一次打 tag 时踩到的：`publish release` job 里的
+「Verify the tag matches the pom version」用 `mvn help:evaluate` 取 pom 版本，那一步
+**连 `tag=… pom=…` 都没打印**就 exit 1，从开始到失败 4 分 3 秒；而同一个提交的
+main 分支 job 在同一时间已经全绿。
+
+`maven-help-plugin` 不在 `setup-java` 的依赖缓存里，每次都要从公网现拉——多一个网络依赖，
+就多一种「发不出去」的姿势，而且失败形态是「卡住」而不是「报错」，最难判读。
+
+改成从**刚构建好的 jar** 里读 `META-INF/maven/**/pom.properties`。不新增任何下载，
+而且校验的是**真正要发出去的那个 jar** 里记录的版本，比重新评估 pom 更贴近目标
+（pom 说 1.4.5 而 jar 里是别的版本，正是这类校验该抓的事）。
+两个方向都验过：正确 tag 通过、故意用 fix4 当 tag 时被拒绝。
+
 **`verify-release-artifact.controls.mjs` 从红转绿，并修掉三项会静默失效的检查**
 
 `tools/verify-release-artifact.controls.mjs` 此前跑 `--fast` 是 **exit 1（1/3）**，全量是
