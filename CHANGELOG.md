@@ -12,89 +12,11 @@
 
 ---
 
-## [Unreleased]
+## [1.4.5-SNAPSHOT-fix5] — 2026-11-29
 
-> 这是 16 条 P1 核对里剩下的最后一条「已修但没被守住」。
-
-> 70 条变异，每条都写了「改坏后用户看到什么」—— 从上线起 `local-gate.ps1` 与 CI 里
-> 都是 **0 次引用**。它存在的理由就是那次 `StatusExportsTest` 恒真断言事故，
-> 结果它自己成了没人跑的东西。
-
-> 由门禁有效性审计（）发现，每一条都做了「改坏 → 该红 → 修好后能红」的双向验证。
-
-> 由平台兼容调研发现，一手补丁原文已核实（Purpur 1.20.1 / 1.20.2 / 1.20.4 / 1.21.4 / 1.21.11
-> 五个分支的 patch 逐字读过）。这是「看起来正常但是错的」的又一例——不报错、不崩溃、
-> 不进 `unavailable`。
-
-> 由生态/冲突调研发现。这是本项目唯一一类「**静默产生错误数据**」的缺陷——
-> 不报错、不崩溃、单服测试完全看不出来，但 Grafana 上看到的是一个随机某台服的数字。
-
-> 上一轮的序关系修复只覆盖了「字段在左」那一半。36 格判定表实测 **12 格判错**，
-> 全部集中在镜像形式，而所有测试都是绿的——因为没有任何东西覆盖这张表。
-
-> `check-scenarios.mjs`（exit 1）、`negative-controls.mjs`（exit 1）、`local-gate.ps1 -L1`
-> （2/13 failed）三个红，红的是同一条 harness 检查 `perfscope-alertv2 / up02-no-old-recovery-on-upgrade`。
-> 修完三个全绿（L1 13/13）。
-
-> 由 的 D3–D8 发现，逐条复现后修复。共同形状：**门禁判 PASS，但根本没看那个文件**。
-> 最刺眼的是 D8 —— `--repo /nonexistent` 打印 `DOCS CHECK: PASS` 并 exit 0：路径不存在，于是
-> 每个文件"缺失"、每个文件"跳过"、零违规。删掉一个目录就能把门禁变成绿灯。
-
-> 由 发现：`markMsptCollectFailed` 自己有 11 个用例测得很扎实，
-> 但**让 P1-S3 消失的那两个 `if`** 没有任何测试。删掉或写反它们，994 个用例全绿。
-
-> 这一条是核验 P1-AB 时挖出来的。**已发布的 5 个 release 正文都是真的**（1115–3235 字节，
-> 零占位符）——但那是因为它们是**手工写的**，不是这条流水线产出的。
-> 流水线本身从上线起就没提取到过任何东西。
-
-> 由门禁有效性审计发现（21 个变异，10 个存活）。这一批只修最严重的三门——
-> 它们各自都对应"门禁报了 PASS，而它想拦的事故照样发生"。
-
-> 两件事其实是同一条链：归档缺口要靠工具发现，而工具本身对 CI 构建的产物必然假红——
-> 于是它一直在喊"归档不对"，人就开始无视它。
-
-> 这一类问题不会让任何测试变红，只会慢慢吃掉磁盘和 inode——所以它活了很久。
-> 量化基线：2026-11-23 实测 `%TEMP%` 下累积 **6311** 个 `pscope-*` 目录、42MB，
-> 按日期 11-21=108 / 11-22=2576 / 11-23=3627，每次全量测试新增几十个。
-
-> 分支 `fix/audit-round2-batch`。这是上一段"`available()` 改 mtime 缓存"引入的**真 bug**，
-> 不是测试问题：缓存键只有目录 mtime 一位，而 mtime 在 `FileTime.toMillis()` 口径下只有毫秒精度。
-
-> 分支 `fix/i18n-load-null-and-gaps`。五个任务，其中任务 1 是**真 bug**：
-> `Messages.load(null)` 把 730 个模块键整批丢掉，而这条分支正是无 Bukkit 环境下
-> 初始化消息层的唯一入口。
-
-> 三条都不是"代码风格"问题，而是**在 Folia 上会真实发生**的数据错误：每个缺陷的触发条件
-> 都是"两个 region 线程各跑一次 `/perfscope reload`"，而 reload 与那时装/卸的定时任务
-> 都没有任何裁决机制。实测环境限制见 `tools/KNOWN-TEST-LIMITS.md` 第 1 条。
-
-> 这一批**不改任何判定逻辑**，只去掉每次调用都重复付出的系统调用与对象分配。
-> 每一项都附"改前/改后行为相同"的证据（字节相同 / 测试全绿 / 结论逐次相等）。
-
-> 三件事相互独立，共同点是"此前看起来有测试、实际什么都没锁住"。
-
-> **缺陷（真实行为缺陷，非风格问题）**：`AlertService.loadOptions()` 用内部类 `RawConfig`
-> **再读一遍原始 config.yml**，而 `ConfigManager.load()` 已经把其中 5 个键读进了
-> `ConfigData` 字段——那 5 个字段在 `ConfigManager` 内只有「声明 + 赋值」两处，
-> **零消费者**。即"读进了一个没人用的地方，真正生效的是另一条绕过全部校验的路径"。
-
-> 这两条是独立验证在**后端侧**发现的问题。代理侧另有 7 条（含一条本批引入的 P0 回归），
-> 见代理仓库 CHANGELOG。后端 925 → 928 例。
-
-> 这 4 个是 **error（`NoClassDefFound` / `ExceptionInInitializerError`）而不是断言失败**，
-> 根因是测试可测性，不是生产缺陷。修法是给"用哪个连接发"加一个接缝，
-> **生产行为零变更**，测试从此真实执行 `publish()` 的失败分支。
-
-> 这一批**零生产判定逻辑改动**，只补测试、fixture 与一条源码门禁。
-> 起因是审计里最重要的一条结构性缺陷：两个仓库的测试**从来没有共享过同一个字节串**。
-
-> 这一批全是**文档说了与实现不符**，没有一条改到游戏行为。共同点是：单个页面看起来都对，
-> 但把它们与真实运行结果对一遍就发现四处硬伤——一个根本敲不出来的命令写法在三个 README 里
-> 抄了三遍、测试数与子命令数全线落后、发布链的校验工具在本机必然误报 FAIL。
-
-> 三条都在同一条链路上（`SummaryPublisher` → 代理），共同点是**本机一切正常、远端才是症状**，
-> 而且三条都发生在"两个值都合法 / 系统正常运行"的前提下——
-> 没有任何一条会抛异常、没有任何一条会在本机日志里留下能直接定位的痕迹。
+> 时钟回拨之后，跨服面板会永久停在「数据过期」而全程无日志；另有几处「配置都合法、
+> 面板却给出错误结论」的组合——采集周期调到 40–60 秒被踢出全网平均、Purpur/Leaf 上读到的
+> 「1 分钟 TPS」其实是 5 秒、`server-id` 配错时静默隐身。
 
 ### Fixed
 
@@ -300,6 +222,10 @@ Prometheus 只会保留其中一条（或报 `duplicate sample for timestamp`）
 
 **`up02` 的 `negativeSamples` 方向反了（不是 pattern 错）**
 
+这一条的暴露方式值得记下来：`check-scenarios.mjs`（exit 1）、`negative-controls.mjs`（exit 1）、
+`local-gate.ps1 -L1`（2/13 failed）**三个门禁同时变红**，红的都是同一条 harness 检查
+`perfscope-alertv2 / up02-no-old-recovery-on-upgrade`。改完之后三个全绿（L1 13/13）。
+
 该检查是**合取计数**：`^(?=…(level escalated))(?![…][Alert][Recovery][… key=memory:global)` 配
 `minMatches:1 / maxMatches:1`，语义是「窗口里有升级行、且没有 recovery 行」。
 
@@ -379,6 +305,10 @@ if (index($0, v) > 0) { started = 1 } # v = tag 去 v，如 "1.4.4-SNAPSHOT"
 
 写占位符本身没错（release 该发出去，产物不该因为说明缺失而丢），错的是**没有任何人会发现**。
 现在：draft release 照常创建，随后一个独立步骤 `Assert release notes are real` 把这次 CI 判红。
+
+这里有一个容易误判的地方：**已发布的 5 个 release 正文都是真的**（1115–3235 字节，零占位符）——
+但那是因为它们是**手工写的**，不是这条流水线产出的。流水线本身从上线起就没提取到过任何东西，
+所以"历史 release 看起来没问题"不能用来证明流水线没问题。
 
 **归档自己的 jar 会让 `KEY PARITY` 恒真（最严重）**
 
@@ -461,6 +391,10 @@ tag 是 `v1.4.5-SNAPSHOT-fix4`。也就是说**版本字符串与 tag 后缀之�
 仍报 FAIL 并点名 `config.yml`，证明这条放宽只对换行生效，不会把真差异放过去。
 
 **全部 15 处 `Files.createTempDirectory` 都不删除**
+
+量化基线（2026-11-23 实测）：`%TEMP%` 下累积 **6311** 个 `pscope-*` 目录、共 **42MB**，
+按日期分布 11-21=108 / 11-22=2576 / 11-23=3627——每次全量测试新增几十个。
+这一类问题不会让任何测试变红，只会慢慢吃掉磁盘与 inode，所以它活了很久才被发现。
 
 分两种形态，根因不同：
 
@@ -682,6 +616,9 @@ tag 是 `v1.4.5-SNAPSHOT-fix4`。也就是说**版本字符串与 tag 后缀之�
  版本迁移、缺键汇总、类型校验、未知键点名，一个都不经过。用户把
  `alerts.unknown-after-minutes` 写成 `"5m"` 时，`ConfigManager` 的告警与
  `RawConfig` 的静默回退给出两个互不相干的结果。
+ 更直接的证据：`ConfigManager.load()` 其实已经把这 5 个键读进了 `ConfigData` 字段，
+ 但那 5 个字段在 `ConfigManager` 内只有「声明 + 赋值」两处、**零消费者**——
+ 读进了一个没人用的地方，真正生效的是另一条绕过全部校验的路径。
 - **两份默认值**。`ConfigData` 的 `readXxx(key, def)` 与 `RawConfig.getXxx(key, def)`
  各自维护一份，改一处而忘另一处不会编译失败、不会测试失败，只会让"首次安装的默认行为"
  与"缺键的旧配置"分叉。
@@ -691,6 +628,9 @@ tag 是 `v1.4.5-SNAPSHOT-fix4`。也就是说**版本字符串与 tag 后缀之�
  真值仍由 `AlertService` 从原文件取）。
 
 **P1：`validateServerId` 不查控制字符，与代理侧注释矛盾**
+
+这一条与代理侧那 7 条（含一条本批引入的 P0 回归）是同一次独立验证的产物：代理仓库的
+CHANGELOG 有完整记录。后端测试从 **925 例增加到 928 例**。
 
 `SummaryPacket.java:348` 的注释写「两端同口径：后端 validateServerId 也会拒绝它」，
 实际后端只查长度/保留字，`validateServerId("a\nb")` = OK。**注释承诺的对称是对的，
@@ -719,7 +659,11 @@ BEL 在控制台里不可见且会响铃、ESC 会吞掉后续字符，直接拼
 
 **4 个 error 的根因与修法**
 
-**现象**（`mvn -B -ntp test`，923 例 4 error）：
+这 4 个是 **error（`NoClassDefFound` / `ExceptionInInitializerError`）而不是断言失败**，
+根因是测试可测性，不是生产缺陷：修法是给"用哪个连接发"加一个接缝，
+**生产行为零变更**，测试从此真实执行 `publish()` 的失败分支。
+
+**现象**（`mvn -B -ntp test`，923 例里 4 个 error）：
 
 ```
 PublisherFailureThrottleTest.repeatedFailuresAreThrottled:161 NoClassDefFound jdk.proxy2.$Proxy14
@@ -1502,18 +1446,6 @@ DurationFormat 的既有口径同源"。但那段片段会被拼进一条**已�
 `Result` 里**从未被任何代码返回过的枚举值**——`shouldSend` 返回 false 时代码返回 `UNCHANGED`，
 这是既有行为，本次不动，只记录）。仍做不到的是**真实 Bukkit `Player` 语义**：
 比如"向一个已经掉线的玩家发"——那需要真服务端，不是这次的目标。
-
----
-
-**Notes — 发现但本次未修**
-
-`tools/verify-release-artifact.controls.mjs` 里的用例仍写着 `--ref v1.3.0` / `v1.2.0`，
-而实际 tag 从 2026-11-18 的版本号方案变更起都带 `-SNAPSHOT` 后缀
-（`v1.3.0-SNAPSHOT` 等）。于是 `--fast` 模式下 5 个用例里有 2 个以「ref 解析不到」
-提前退出，报的 exit 2 与用例期望的 1/3 不符。**这是本次改动之前就存在的失修**
-（`git show HEAD:tools/verify-release-artifact.mjs | grep -c jdk` = 0，确认 `--jdk` 与它无关），
-不在 `local-gate.ps1` 的必需步骤里，也没在这次任务范围内。修它需要重新测量每个用例的
-期望退出码（tag 改名后 `GIT tag exists` 这一项本身就会 FAIL），留待单独处理。
 
 ---
 

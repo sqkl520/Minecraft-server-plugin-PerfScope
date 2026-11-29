@@ -19,3 +19,7 @@ dependency-reduced-pom.xml
 hs_err_pid*.log
 replay_pid*.log
 
+# CHANGELOG 重建 / Release 正文起草的中间产物。
+# 放的是脚本与被合成的草稿，不是交付物；Release 正文的正本在 GitHub Release 页。
+/.release-audit
+
