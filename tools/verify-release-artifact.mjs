@@ -1218,7 +1218,7 @@ if (AS_JSON) {
     console.log('Fix: rebuild from a clean checkout of the tag, copy target/*.jar over versions/,');
     console.log(`     then run ${ARCHIVE_TOOL.path} -Version <x.y.z> to refresh the provenance file.`);
     console.log('     (That script lives OUTSIDE this repo -- see the path above.)');
-    console.log(`     To check against the tag instead of the worktree: --ref v${VERSION} --version ${VERSION}`);
+    console.log(`     To check against the tag instead of the worktree: --ref ${tag} --version ${VERSION}`);
   }
   // INCOMPLETE caused specifically by a JDK mismatch is the common local case; say what to do
   // about it rather than leaving the user to guess from the SKIP lines.

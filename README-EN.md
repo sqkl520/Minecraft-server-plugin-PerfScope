@@ -10,7 +10,7 @@ One command to see the whole server; one report to say where it hurts
 ![Version](https://img.shields.io/badge/version-1.4.5--SNAPSHOT--fix4-orange?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Paper%20family-blue?style=flat-square)
 ![Java](https://img.shields.io/badge/java-17-success?style=flat-square)
-![Tests](https://img.shields.io/badge/unit%20tests-869%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/unit%20tests-1015%20run-brightgreen?style=flat-square)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-green?style=flat-square)
 
 [![Build](https://github.com/sqkl520/Minecraft-server-plugin-PerfScope/actions/workflows/build.yml/badge.svg)](https://github.com/sqkl520/Minecraft-server-plugin-PerfScope/actions/workflows/build.yml)
@@ -84,7 +84,7 @@ Since v1.1, PerfScope focuses on the **Paper family** of servers and relies heav
 
 Additional notes:
 
-- **What the compatibility matrix covers**: the project's 189 scenario assertions verify **loadability and command reachability** (the command runs and its output contains the expected heading/field). They **do not verify numeric correctness** — every assertion is a label substring match and does not check whether the TPS/MSPT/entity figures are true. Check the **last measured date** for each platform in the test reports under `docs/`; do not assume "ran once" means "still correct on the current version".
+- **What the compatibility matrix covers**: the project's 189 scenario assertions verify **loadability and command reachability** (the command runs and its output contains the expected heading/field). They **do not verify numeric correctness** — every assertion is a label substring match and does not check whether the TPS/MSPT/entity figures are true. The "verification strength" column above records a **one-off measurement**, not continuous verification; do not assume "ran once" means "still correct on the current version".
 - **MSPT semantics on Paper 1.21.x**: sourced from Paper's `getTickTimes()` (avg/min/max in one call). If that implementation returns all zeros, the plugin re-checks it (two consecutive confirmations, to avoid a transient false positive) roughly 5–10 seconds after enable, automatically downgrades it to "unavailable", and **never prints a fake-precise value**.
 - **TPS labelling on Folia**: every TPS output carries a `(global region)` tag. The global region only runs global logic and chunks that belong to no region, so the figure being **lower** than the server-wide throughput players actually feel is expected; early in an empty server's life the global-region report also has a gap window, so a briefly near-zero reading does not mean the server is frozen.
 - **MSPT on Folia**: `getTickTimes()` exists on that platform but always returns all zeros. The plugin therefore marks MSPT unavailable right at enable (no sampling delay needed); `/perfscope mspt` reports "unavailable (Folia has no global tick timing)".
@@ -713,8 +713,9 @@ no longer holds.
 
 **What the grades mean**:
 
-- **A** — there is a reproducible script (`testharness/scripts/perf-load-bench.ps1`, parameterised
-  three tiers + module A/B); anyone can reproduce the same order of magnitude.
+- **A** — measured with a reproducible script at **fixed parameters**; another machine run with the
+  same parameters should land on the same order of magnitude (the load and JFR harnesses do not ship
+  with the source — see "Reproduce" at the end of this section).
 - **B** — measured once with a dedicated method, but **on an older build**; not applicable to current code.
 - **C** — never run at the target scale. **Do not make decisions on it.**
 
@@ -744,10 +745,14 @@ one line). It was dropped for three reasons:
 3. **An A/B with every collector disabled made the tick *slower*, 57.5ms → 65.9ms** — the
    instrument cannot resolve "all off", so removing 35% of it cannot be verified in principle.
 
-The full evidence chain is in `docs/06-tasks/research/v140-01-cpu-async-blocking.md`.
+The full measurement record (raw JFR samples, per-round figures, how each verdict was reached) is
+internal development documentation and does not ship with the source, so this section gives only
+the conclusions and a reproducible method.
 
 Reproduce: `tools/perfscope-jfr-overhead.ps1` (counts per sample block, requests both `jdk.ExecutionSample` and `jdk.NativeMethodSample`, isolates Server thread with a Wilson interval, prints the tested jar's version and SHA-256; **excludes `cn.perfscope.shaded.*`** — that is the shaded bStats network stack, and counting it as plugin overhead inflates the number: with every collector disabled the residue was still 6.46%).
-The full executable minimal measurement set (three load tiers, A/B baseline, artifact format) is in `docs/07-guides/PERF-BASELINE-PLAN.md`.
+The conclusions of the full executable minimal measurement set (three load tiers, A/B baseline,
+artifact format) are folded into this section; the load harness itself does not ship with the
+source, so there is no in-repo path to point at.
 
 > Caveat: the table above is a **magnitude reference** from one shared dev machine (empty server + 1 bot, `view-distance 5`, ~121 loaded chunks, 90-second window) — not a performance guarantee and not representative of your server. The test load is only **2%–5%** of the 2000–5000-chunk target (121 chunks vs 2000–5000, a 16–41× gap). If you observe abnormal overhead, report it with a `/spark profiler` link.
 

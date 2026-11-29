@@ -98,6 +98,56 @@
 
 ### Fixed
 
+**`verify-release-artifact.controls.mjs` 从红转绿，并修掉三项会静默失效的检查**
+
+`tools/verify-release-artifact.controls.mjs` 此前跑 `--fast` 是 **exit 1（1/3）**，全量是
+`INCOMPLETE`。根因不是门禁坏了，而是**对照表里的 `--ref` 指向了不存在的 tag**：
+
+| 用例 | 原来写的 | 实际 tag | 结果 |
+|---|---|---|---|
+| `wrong-archive-vs-ref-blobs` | `--ref v1.3.0` | `v1.3.0-SNAPSHOT` | 应 exit 1，实得 2 |
+| `ref-without-build-is-incomplete` | `--ref v1.3.0` | `v1.3.0-SNAPSHOT` | 应 exit 3，实得 2 |
+
+2026-11-18 的版本方案把 release tag 改名带上 `-SNAPSHOT`（只有 `v1.0.0`…`v1.2.1` 是裸版本号），
+于是「按版本号猜 tag」这种做法本身失效了。现在两处都改成真实 tag 名，并且新增
+`preflightRefs()`：**任何一个 `--ref` 解析不到 commit，就在跑任何用例之前报一次错并 exit 2**，
+错误信息里直接列出该版本真实存在的 tag。以前同样的错误看起来是「两个不相干的用例期望值不对」，
+现在是一句话说清原因。
+
+`head-mode` 用例也不再永远 SKIP：不传 `--head-target` 时自动取 `target/` 下最新的 jar
+（跳过 `original-*` 与 `-sources.jar`）。**全量 7/7 PASS，exit 0**；`target/` 为空时仍是
+SKIP 并明确打印原因，不会被当成通过。
+
+**README 徽章与三处路径**
+
+- 测试徽章写 869，实测 `mvn test` 是 **Tests run: 1015, Skipped: 8**，`README.md` 与
+  `README-EN.md` 同步改为 1015 run。
+- 三处指向仓库外路径的引用（测试报告所在目录、压测脚本 `perf-load-bench.ps1`、
+  两份调研与基线方案文档）在 GitHub 上点开全是 404——它们位于父工作区的非仓库目录。
+  已改为诚实表述：结论保留，明确说明**这些脚本与报告不随源码发布**，不再给出会 404 的路径。
+
+**`check-changelog.mjs` 补完并接进门禁**
+
+- 新增 `--repo <path>`。它原先写死 `HERE/..`，于是 `local-gate.ps1` 传 `--repo` 时仍在查本仓库，
+  CI 或换机器下路径解析失败会被读成「通过」。现在 `--repo` 指向别处会立刻 `MISSING INPUT` 并 exit 2。
+- 补掉两条**零自检覆盖**的规则。此前它们各自只在规则定义处出现，整条删掉或写反，
+  自检仍然 22/22 全绿：
+  - `C3-BAD-VERSION-FORM` 加了 3 条用例（少写一段 / 写成日期 / 写成区间）+ 1 条反向用例。
+    顺带修了它本身的漏洞：旧正则 `(?:-[A-Za-z0-9.-]+)?` 把区间写法 `1.4.4-1.4.5`
+    当成「版本 1.4.4 带后缀 -1.4.5」放行，现在要求后缀**以字母开头**。
+  - `C11-POM-VERSION-NO-SECTION` 改成可注入 `pomVersion`，于是脱离真实 `pom.xml` 也能测，
+    并加了「pom 版本只是子串仍要 warn」（`1.4` 不能因匹配到 `## [1.4.4]` 而静默通过）。
+- 自检从 **22 例扩到 29 例**，全绿。
+- 接线：`local-gate.ps1` 增加「CHANGELOG structure」与「CHANGELOG gate selftest」两步
+  （L1 由 13 步变 16 步，本次实测 **16/16 PASS**）；CI 增加 `--strict` 一步，并在
+  「gate scripts are present」的必需文件清单里登记它。
+
+**`VERIFY-RELEASE-ARTIFACT.md` 与验证器自身的过期提示**
+
+文档里 4 条示例命令用的是不存在的 `--ref v1.3.0`。同时修掉产生它们的源头：
+`verify-release-artifact.mjs` 在 FAIL 分支打印的建议是 `--ref v${VERSION}`，版本改名后必然
+指向不存在的 tag，现在改用已解析出的真实 `tag`。
+
 **删掉 `ConfigManager` 里那两行，`config.*Test` 全绿**
 
 `server-id` 有两条校验时机：

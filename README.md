@@ -10,7 +10,7 @@
 ![Version](https://img.shields.io/badge/version-1.4.5--SNAPSHOT--fix4-orange?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Paper%20family-blue?style=flat-square)
 ![Java](https://img.shields.io/badge/java-17-success?style=flat-square)
-![Tests](https://img.shields.io/badge/unit%20tests-869%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/unit%20tests-1015%20run-brightgreen?style=flat-square)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-green?style=flat-square)
 
 [![Build](https://github.com/sqkl520/Minecraft-server-plugin-PerfScope/actions/workflows/build.yml/badge.svg)](https://github.com/sqkl520/Minecraft-server-plugin-PerfScope/actions/workflows/build.yml)
@@ -85,7 +85,7 @@ PerfScope 自 v1.1 起专注 **Paper 系**服务端，深度依赖 Paper 原生 
 
 - **兼容矩阵的边界**：项目内的 189 条场景断言验证的是**加载与命令可达性**（命令能执行、输出含预期标题/字段），
   **不是数值正确性**——断言均为标签子串匹配，不校验读到的 TPS/MSPT/实体数是否真值。
-  各服务端的**最后一次实测时间**见 `docs/` 下的测试报告；不要假设"曾经跑过"等于"当前版本仍然正确"。
+  上表的「验证强度」是**一次性实测**的结论，不是持续验证；不要假设"曾经跑过"等于"当前版本仍然正确"。
 - **Paper 1.21.x 上的 MSPT 口径**：走 Paper `getTickTimes()`（一次拿到 avg/min/max）；
   若该实现异常返回全零，插件会在启用后约 5–10 秒（连续两次实测确认，避免瞬态误判）自动降级为
   "不可用"，**不会输出假精确值**。
@@ -690,8 +690,8 @@ Collection cost: p50 0ms / p95 54ms / max 127ms (66 samples, main thread)
 
 **证据等级的含义**：
 
-- **A** — 有可复现的脚本（`testharness/scripts/perf-load-bench.ps1`，参数化三档 + 模块 A/B），
-  任何人能跑出同一量级的结果。
+- **A** — 用可复现脚本在**固定参数**下测过，换台机器按同样参数应能得出同一量级
+  （压测脚本与 JFR 开销脚本不随源码发布，见本节末尾「复现」）。
 - **B** — 用专用方法测过一次，但**测的是旧版本**，不适用于当前代码。
 - **C** — 从未在目标规模实跑。**不要拿它做决策。**
 
@@ -715,10 +715,12 @@ Collection cost: p50 0ms / p95 54ms / max 127ms (66 samples, main thread)
 3. **A/B 拔掉全部采集器，tick 反而从 57.5ms 变慢到 65.9ms**——现有仪器分辨不出"全关"，
    那么"关掉其中 35%"在原理上就无法验证。
 
-完整证据链见 `docs/06-tasks/research/v140-01-cpu-async-blocking.md`。
+完整的实测记录（原始 JFR 采样、逐轮数字、判定过程）属于开发期内部文档，不随源码发布，
+因此本节只给结论与可复现的方法。
 
 复现：`tools/perfscope-jfr-overhead.ps1`（按样本块计数、同时请求 `jdk.ExecutionSample` 与 `jdk.NativeMethodSample`、单列 Server thread 并给出 Wilson 区间、打印被测 jar 的版本与 SHA-256；**排除 `cn.perfscope.shaded.*`** —— 那是 shade 进来的 bStats 的网络栈，算成插件自身开销会虚高，全关采集器时残留 6.46%）。
-完整、可执行的最小实测集（三档负载、A/B 基线、产物格式）见 `docs/07-guides/PERF-BASELINE-PLAN.md`。
+完整、可执行的最小实测集（三档负载、A/B 基线、产物格式）的结论已并入本节；
+压测脚本本身不随源码发布，因此不提供仓库内路径。
 
 > 局限声明：上表是本机（共享开发机、空服 + 1 名 bot、`view-distance 5`、约 121 个已加载区块、90 秒窗口）的**量级参考**，不是性能保证，也不代表你的服务器。测试负载只有 2000–5000 区块目标的 **2%–5%**（121 区块 vs 2000–5000，相差 16–41 倍）。若你观察到异常开销，请带 `/spark profiler` 链接反馈。
 

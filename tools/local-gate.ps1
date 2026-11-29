@@ -169,6 +169,20 @@ if ($null -ne $node) {
     Invoke-Step 'L1 README version badge matches pom' {
         & $node (Join-Path $PSScriptRoot 'check-readme-version.mjs') '--repo' $RepoRoot
     }
+    # CHANGELOG structure gate. CI extracts the Release body by splitting on `## [` and stopping
+    # at the NEXT `## [` (build.yml's awk), so a duplicated version heading silently truncates
+    # the body -- measured: 1.1.0 opened 10 times lost 92%, 1.3.0 opened 14 times lost 89%.
+    # Nothing else in the repo can see this: the file is valid markdown either way.
+    #
+    # --strict is NOT used here. In-repo the pom is bumped before its section is written
+    # (that is the documented order in CLAUDE.md rule 2), so C11 always warns mid-development.
+    # Release runs the same tool with --strict in .github/workflows/build.yml.
+    Invoke-Step 'L1 CHANGELOG structure' {
+        & $node (Join-Path $PSScriptRoot 'check-changelog.mjs') '--repo' $RepoRoot
+    }
+    Invoke-Step 'L1 CHANGELOG gate selftest' {
+        & $node (Join-Path $PSScriptRoot 'check-changelog.mjs') '--selftest'
+    }
     # Sentinel convention. The same bug ("0 means missing" when the real sentinel is -1)
     # was found in FIVE independent places in v1.4.2's run-up, all by hand. This gate makes
     # the sixth one automatic. A field either has a -1 sentinel or it does not -- comparing

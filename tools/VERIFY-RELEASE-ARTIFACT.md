@@ -39,18 +39,23 @@ now says which baseline it used and how far HEAD is from the tag.
 
 Run from the repo root. Windows PowerShell 5.1.
 
+> **Tag names are not `v<version>`.** Since the 2026-11-18 scheme, release tags carry the
+> `-SNAPSHOT` suffix (`v1.3.0-SNAPSHOT`, `v1.4.4-SNAPSHOT`, `v1.4.5-SNAPSHOT-fix4`); the old
+> bare `v1.3.0` tags were renamed. An invented tag name does not fail, it exits **2**
+> ("could not run"), which reads like a broken gate. Use `git tag --list` if unsure.
+
 ```powershell
-# 1. archive vs its release tag -- must be green after every release (exit 0, 11/11)
-node tools/verify-release-artifact.mjs --ref v1.3.0 --version 1.3.0
+# 1. archive vs its release tag -- must be green after every release (exit 0, all checks ran)
+node tools/verify-release-artifact.mjs --ref v1.3.0-SNAPSHOT --version 1.3.0
 
 # 2. same, machine-readable (status: pass|fail|incomplete; ok: true|false|null)
-node tools/verify-release-artifact.mjs --ref v1.3.0 --version 1.3.0 --json
+node tools/verify-release-artifact.mjs --ref v1.3.0-SNAPSHOT --version 1.3.0 --json
 
 # 3. legacy worktree baseline -- unchanged verdicts, now labelled "baseline : HEAD <sha>"
 node tools/verify-release-artifact.mjs --version 1.3.0
 
 # 4. blob-only audit of a tag, no Maven at all -> SHA256/CONTENT become SKIP, exit 3
-node tools/verify-release-artifact.mjs --ref v1.3.0 --version 1.3.0 --skip-fresh-build
+node tools/verify-release-artifact.mjs --ref v1.3.0-SNAPSHOT --version 1.3.0 --skip-fresh-build
 
 # 5. the exact call tools/local-gate.ps1 -Artifact makes
 node tools/verify-release-artifact.mjs --repo . --version 1.3.0 --skip-fresh-build
@@ -69,7 +74,7 @@ deliberately distinct from `0`: a run that checked less must not exit like a pas
 Really checked against the ref (not simulated):
 
 - `SHA256` / `CONTENT` -- full builds of the ref in a temp dir. This repo builds byte-reproducibly
-  (`project.build.outputTimestamp` is pinned), so `--ref v1.3.0` reproduces the archive's sha256
+  (`project.build.outputTimestamp` is pinned), so `--ref v1.3.0-SNAPSHOT` reproduces the archive's sha256
   `8ae2fc5aa188e5f4...` exactly. If a future ref does not build reproducibly, these turn FAIL with
   a detail line pointing at CONTENT to tell "stale archive" from "not reproducible".
 - `CONFIG keys` -- both directions, ref `config.yml` blob vs jar.
@@ -87,7 +92,7 @@ Never claimed by `--ref`:
 
 ## Known sharp edge: non-reproducible old tags
 
-`--ref v1.2.0` exits **1** even though its archive is fine: v1.2.0 predates
+`--ref v1.2.0-SNAPSHOT` exits **1** even though its archive is fine: v1.2.0 predates
 `project.build.outputTimestamp`, so a rebuild carries different zip timestamps and `SHA256` differs
 by construction. `CONTENT` passes (54 entries byte-identical) and the FAIL detail says so. That is
 the gate reporting a real property of the 1.2.0 build, not a bug -- but read `CONTENT`, not the
