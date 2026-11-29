@@ -20,6 +20,60 @@
 
 ### Fixed
 
+**CHANGELOG 结构门禁换成规范库的官方工具，仓库不再有第二份实现**
+
+`tools/check-changelog.mjs` 是这轮临时写的，和规范指定的官方工具
+`tools/check-docs.mjs`（位于规范库，下称官方工具）查的是同一件事。
+两套实现并存意味着同一份文档可能有两个不同结论，这个隐患不能长期留着。
+
+现在官方工具是唯一实现，仓库里放一份**逐字节拷贝**、改名 `check-changelog.mjs` 以免与
+本仓库另一份 `check-docs.mjs` 撞名——后者查的是完全不同的事（产品文案不含语气词，
+规则 D1–D8/R1–R6），两个同名文件职责不同是真实发生过的混淆源。
+
+官方工具原先缺三条判据，这轮补进去了（连同 9 条自检用例）：
+
+| 判据 | 防什么 |
+|---|---|
+| `[13]` 仓库内死链 | 指向仓库里不存在的文档路径，GitHub 上点开是 404 |
+| `[14]` 版本号形态 | 少写一段 / 写成日期 / 写成区间的标题，CI 永远提取不到，Release 正文静默变占位符 |
+| `[15]` pom 版本有对应段 | pom bump 了但 CHANGELOG 段没写，发布时抓不到正文 |
+
+`[14]` 顺带修了它自己的一个漏洞：旧正则 `(?:-[A-Za-z0-9.-]+)?` 把区间写法 `1.4.4-1.4.5`
+当成「版本 1.4.4 带后缀 -1.4.5」放行，现在要求后缀**以字母开头**。
+
+`[15]` 是硬违规，但本项目的开发顺序是「先 bump pom → 再写段」（CLAUDE.md 规则 2），
+中间状态下必然红。所以加了 `--no-pom-check`：L1 每次提交都跑，传它；
+发布链（CI）跑完整判定，不传。
+
+自检从 17 例扩到 **26 例**，四条变异全部被杀死（版本号正则改成永远匹配 → 3 红；
+死链正则永不匹配 → 1 红；`[15]` 判据反转 → 3 红；`[15]` 改成子串匹配 → 1 红）。
+
+**公开仓库里的 4 处本机绝对路径**
+
+`check-repo.mjs` 报的 4 处全部核实属实，其中 `CHANGELOG.md` 那条最要紧——
+它随发布进了 GitHub，等于公开作者的目录结构。
+
+| 位置 | 原来 | 改成 |
+|---|---|---|
+| `CHANGELOG.md` | 硬写上层工作区的绝对路径 | 相对描述（「上层工作区的 `tools/` 目录」） |
+| `tools/local-gate.ps1` | 硬编码 Maven 与 JDK 安装路径 | `MVN_CMD` → PATH 查找 → 明确报错；JDK 走 `PERFSCOPE_JDK` / `JAVA_HOME` |
+| `tools/perfscope-jfr-overhead.ps1` | 硬编码 JDK 路径作默认值 | 默认读 `JAVA_HOME`，为空时给出可操作的报错 |
+| `tools/verify-release-artifact.mjs` | Maven 候选表里有硬编码路径 | 只认 `PSCOPE_MVN` / `MVN_CMD` / PATH |
+
+**补 `.gitattributes`**
+
+仓库根此前没有这个文件（`PROJECT-RULES.md` §3.4.1 A 级）。现状是 197 个已入库文件
+**全部已是 LF**，所以这是补声明而非改行尾——加上之后 `git ls-files --eol` 的输出不变。
+
+内容按本仓库的事实写，没有照抄模板：`.ps1` / `.bat` / `.cmd` 用 CRLF（PowerShell 与 cmd
+对 LF 的容忍度不一致），其余文本 LF，`*.jar` / 图片标 binary。
+
+**补 `CODE_OF_CONDUCT.md` 及英文版**
+
+单人项目按规范本可不补，但仓库已经公开、健康度清单上这一项长期空着。
+按 Contributor Covenant 2.1 改写，举报渠道直接指向 `SECURITY.md` 已有的私密通道，
+不新造一个没人维护的邮箱。
+
 **发布流水线的版本校验会因一次公网下载失败而卡住 4 分钟，然后整条发布红**
 
 `v1.4.5-SNAPSHOT-fix5` 第一次打 tag 时踩到的：`publish release` job 里的
@@ -841,7 +895,7 @@ JDK 17（Microsoft）/ 21（Zulu）/ 25，用 21 或 25 构建时产物必然与
 **`archive-release.ps1` 的指引指向仓库外的路径**
 
 工具在三处让用户「跑 `tools/archive-release.ps1`」。**这个文件不在 git 仓库里**——
-它在上层工作区 `D:\Server\MCServers\Server plugin\tools\archive-release.ps1`，
+它在上层工作区的 `tools/` 目录下（与仓库同级），
 和新 clone 一份仓库后的相对路径对不上。现在打印的是**解析后的绝对路径**，并标注
 「workspace (outside the repo)」；同级目录找不到时明说「MISSING -- workspace copy not found」。
 

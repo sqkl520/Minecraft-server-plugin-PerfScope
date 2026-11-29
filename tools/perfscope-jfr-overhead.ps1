@@ -52,7 +52,7 @@ param(
     [int]$ServerPid = 0,
     [string]$OutFile = '',
     [string]$PluginsDir = '',
-    [string]$JdkHome = 'D:\Java\zulu21.48.17-ca-jdk21.0.10-win_x64',
+    [string]$JdkHome = $env:JAVA_HOME,
     [string]$MainThreadName = 'Server thread',
     [string]$Settings = 'profile',
     [int]$MinServerSamples = 30,
@@ -114,6 +114,9 @@ function New-QuotedJfrValue {
 # ---------------------------------------------------------------------------
 # 1) locate the target JVM (skipped when -FromFile replays an existing recording)
 # ---------------------------------------------------------------------------
+if ([string]::IsNullOrWhiteSpace($JdkHome)) {
+    throw "JdkHome is empty. Pass -JdkHome <jdk-root>, or set JAVA_HOME. The jfr/jcmd binaries are needed."
+}
 $jcmd = Join-Path $JdkHome 'bin\jcmd.exe'
 $jfr = Join-Path $JdkHome 'bin\jfr.exe'
 if (-not (Test-Path -LiteralPath $jfr)) {

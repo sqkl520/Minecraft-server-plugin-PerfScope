@@ -179,7 +179,7 @@ const note = (id, detail) => results.push({ id, status: 'info', detail });
 const info = (msg) => { if (!AS_JSON) console.log(msg); };
 
 // archive-release.ps1 is NOT in this repo -- it lives in the parent workspace's tools/
-// directory (D:\Server\MCServers\Server plugin\tools\), alongside the other plugin repos and
+// directory (a sibling of this checkout), alongside the other plugin repos and
 // deliberately outside git. It never travelled with the backend repo, so "tools/archive-release.ps1"
 // as printed to the user was a path that does not resolve from a fresh clone. Resolve it
 // relative to REPO and fall back to an honest description when the sibling checkout is absent.
@@ -478,11 +478,14 @@ function jarBuildJdkSpec(zipMap) {
 }
 
 function mvnCandidates() {
-  // `mvn` is frequently NOT on PATH on this machine (CLAUDE.md pins it to
-  // D:\maven\apache-maven-3.9.9\bin\mvn.cmd). Trying the bare name first made the build check
+  // `mvn` is frequently NOT on PATH on this machine (a local Maven install off-PATH is common).
+  // Trying the bare name first made the build check
   // fail with spawnSync ENOENT and poisoned the whole run -- a misleading FAIL on a check that
-  // had nothing to do with the artifact. Resolve in order: explicit env, PATH, known local path.
-  return [process.env.PSCOPE_MVN, 'mvn', 'D:\\maven\\apache-maven-3.9.9\\bin\\mvn.cmd'].filter(Boolean);
+  // had nothing to do with the artifact. Resolve in order: explicit env, then PATH.
+  //
+  // 这里**不能**再放一个硬编码的本机路径：这是公开仓库，写死盘符路径等于公开作者的目录结构
+  // （PROJECT-RULES.md §2.1.1），而且对任何别人都是无效值。要指向本机 Maven 就设 PSCOPE_MVN。
+  return [process.env.PSCOPE_MVN, process.env.MVN_CMD, 'mvn'].filter(Boolean);
 }
 
 function runMvn(cwd) {

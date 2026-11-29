@@ -1,0 +1,36 @@
+# 行尾与编码（PROJECT-RULES.md §3.4.1，A 级）
+#
+# 为什么需要这个文件：没有它，git 按 core.autocrlf 决定入库行尾，而那个设置
+# 因机器而异。实测同类事故：同一仓库里 38 个 CRLF、70 个 LF、3 个 mixed 并存；
+# 基于 CRLF 工作区生成的补丁在 LF 工作区 `git apply` 失败 14 个文件。
+#
+# 现状（2026-11-29 实测 `git ls-files --eol`）：197 个文件全部已是 i/lf。
+# 所以加这个文件是**补声明**，不是改行尾——diff 里不应出现任何文件内容变化。
+
+# 文本文件自动识别，入库与检出都用 LF
+* text=auto
+
+# 必须 LF：shebang 与 Java/Maven 资源
+*.sh    text eol=lf
+*.java  text eol=lf
+*.mjs   text eol=lf
+*.cjs   text eol=lf
+*.md    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.json  text eol=lf
+*.xml   text eol=lf
+.gitignore    text eol=lf
+.gitattributes text eol=lf
+
+# 必须 CRLF：PowerShell 与 cmd 对 LF 的容忍度不一致
+# （`.bat` 的 goto / 标签解析在 LF 下会坏，`.ps1` 在 PowerShell 5.1 上行为不一致）
+*.ps1   text eol=crlf
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# 二进制：不做任何行尾转换
+*.jar   binary
+*.png   binary
+*.jpg   binary
+*.gif   binary

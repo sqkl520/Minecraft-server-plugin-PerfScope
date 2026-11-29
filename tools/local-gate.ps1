@@ -39,8 +39,18 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $script:Steps = @()
-$script:MvnCmd = 'D:\maven\apache-maven-3.9.9\bin\mvn.cmd'
-$script:DefaultJavaHome = 'D:\Java\zulu21.48.17-ca-jdk21.0.10-win_x64'
+# Toolchain lookup. No machine-specific absolute paths here (PROJECT-RULES.md §2.1.1):
+# a hardcoded `D:\maven\...` in a published repo leaks the author's directory layout and is
+# useless to anyone else. Order:
+#   1. $env:MVN_CMD / $env:JAVA_HOME / $env:PERFSCOPE_JDK  (CI and other machines)
+#   2. `mvn` resolved from PATH
+#   3. fail with a message that says how to point it elsewhere
+$script:MvnCmd = $env:MVN_CMD
+if (-not $script:MvnCmd) {
+    $onPath = Get-Command mvn -ErrorAction SilentlyContinue
+    if ($null -ne $onPath) { $script:MvnCmd = $onPath.Source }
+}
+$script:DefaultJavaHome = $env:PERFSCOPE_JDK
 
 # Path defaults. The script used to live in the PARENT workspace, so "one level up, then
 # PerfScope" resolved to this repo. It now lives INSIDE the repo at tools/, so one level up
@@ -108,12 +118,13 @@ function Resolve-Node {
 
 # --- toolchain ------------------------------------------------------------------------
 if (-not (Test-Path -LiteralPath $script:MvnCmd)) {
-    Write-Step ("Maven not found at {0}" -f $script:MvnCmd) 'FAIL'
+    Write-Step 'Maven not found. Set $env:MVN_CMD to the mvn executable, or put mvn on PATH.' 'FAIL'
     exit 1
 }
 $javaHome = $env:JAVA_HOME
 if ([string]::IsNullOrEmpty($javaHome) -or -not (Test-Path -LiteralPath (Join-Path $javaHome 'bin\java.exe'))) {
-    if (Test-Path -LiteralPath (Join-Path $script:DefaultJavaHome 'bin\java.exe')) {
+    if (-not [string]::IsNullOrEmpty($script:DefaultJavaHome) -and
+        (Test-Path -LiteralPath (Join-Path $script:DefaultJavaHome 'bin\java.exe'))) {
         $env:JAVA_HOME = $script:DefaultJavaHome
         Write-Step ("JAVA_HOME -> {0}" -f $script:DefaultJavaHome) 'WARN'
     }
@@ -174,11 +185,25 @@ if ($null -ne $node) {
     # the body -- measured: 1.1.0 opened 10 times lost 92%, 1.3.0 opened 14 times lost 89%.
     # Nothing else in the repo can see this: the file is valid markdown either way.
     #
-    # --strict is NOT used here. In-repo the pom is bumped before its section is written
-    # (that is the documented order in CLAUDE.md rule 2), so C11 always warns mid-development.
-    # Release runs the same tool with --strict in .github/workflows/build.yml.
+    # This script is a byte-for-byte copy of the spec library's check-docs.mjs.
+    #
+    # Why copy it into the repo: a CI runner cannot see directories outside the repository,
+    # and the gate has to run on machines that do not have the spec library checked out.
+    #
+    # Why it is named check-changelog.mjs here: this repo already has a check-docs.mjs that
+    # checks something completely different (product text must not contain the author's
+    # sentence particle, rules D1-D8/R1-R6). Two same-named files with different jobs has
+    # already caused real confusion once.
+    #
+    # Risk of drift: if the spec copy changes and this one does not, the gate applies the old
+    # rules. The mitigation is the selftest step right below, which exercises all 26 cases.
+    #
+    # --no-pom-check: this project bumps pom.xml before writing the CHANGELOG section
+    # (CLAUDE.md rule 2), so check [15] is red in that intermediate state. L1 runs on every
+    # commit, and a gate that is red there trains people to ignore it. The release chain
+    # (CI) runs the full check without this flag.
     Invoke-Step 'L1 CHANGELOG structure' {
-        & $node (Join-Path $PSScriptRoot 'check-changelog.mjs') '--repo' $RepoRoot
+        & $node (Join-Path $PSScriptRoot 'check-changelog.mjs') 'changelog' (Join-Path $RepoRoot 'CHANGELOG.md') '--repo' $RepoRoot '--no-pom-check'
     }
     Invoke-Step 'L1 CHANGELOG gate selftest' {
         & $node (Join-Path $PSScriptRoot 'check-changelog.mjs') '--selftest'

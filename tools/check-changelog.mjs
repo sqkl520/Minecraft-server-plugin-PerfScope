@@ -1,661 +1,740 @@
 #!/usr/bin/env node
-/*
- * CHANGELOG 门禁（PerfScope 专用）
+/**
+ * CHANGELOG / RELEASES 合规门禁
  *
- * 判据来源：D:/Projects/docs/CHANGELOG写作规范.md §8（911 行那版）
- * 姊妹工具：本仓 tools/check-docs.mjs 管「产品文案不含喵字 / 门禁状态 / 测试数字」，
- *          两者不重叠：那个管文档与代码的一致性，这个管 CHANGELOG 自身的排版与内容边界。
+ * 判据来源：同目录上一级的
+ *   - CHANGELOG写作规范.md   （管仓库内 CHANGELOG.md）
+ *   - Release说明写作规则.md （管 GitHub Release 正文 / RELEASES.md）
  *
- * 为什么要单独写一个而不是复用规范里给的 bash 片段：
- *   规范 §8.2 已经列出旧 bash 版的 5 个实测缺陷（标题尾日期规则与 [YANKED] 冲突、
- *   `sort|uniq -d` 报不出重复次数、版本号 slice 偏移吃掉首位、内部词表只写「门禁」…）。
- *   这里按规范正文重新实现，并且每条判据配一个自检用例。
+ * 为什么是 Node 而不是规范里那段 bash：
+ *   规范 §8.2 的 check-changelog.sh 用 grep -oE / awk 拼装，实测有三个问题——
+ *     [a] §2.1 明确允许 `## [1.0.0] — 2026-06-07 [YANKED]`，但 [2] 项要求标题以日期结尾，
+ *         把规范自己承认的合法写法判成 FAIL（已在本文件对应项修正）；
+ *     [b] 第 [2] 项的 `$` 锚点在 CRLF 文件上需要依赖 `[[:space:]]*` 兜住 `\r`，
+ *         换个 grep 实现就会漏报；
+ *     [c] 版本号唯一性用 `sort | uniq -d` 丢掉了"出现几次"，只能报"重复"不能报"重复几次"。
+ *   这些问题在 Node 里都不存在，且能同时跑自检（--selftest）。
  *
  * 用法：
- *   node tools/check-changelog.mjs                      检仓库根 CHANGELOG.md
- *   node tools/check-changelog.mjs --file <路径>
- *   node tools/check-changelog.mjs --strict             把 warning 也判失败
- *   node tools/check-changelog.mjs --selftest           只跑自检
- *   node tools/check-changelog.mjs --json               机器可读输出
- *   node tools/check-changelog.mjs --repo <path>        指定仓库根（CI 与 local-gate 用）
+ *   node tools/check-docs.mjs changelog <文件>        检 CHANGELOG.md
+ *   node tools/check-docs.mjs release  <文件>          检 RELEASES.md / Release 正文
+ *   node tools/check-docs.mjs changelog <文件> --json  机器可读输出
+ *   node tools/check-docs.mjs --selftest               只跑自检
  *
- * 退出码：0 = PASS，1 = 有违规，2 = 输入缺失或自检失败。
+ * 退出码：0 = 全部 PASS，1 = 有违规，2 = 输入缺失或自检失败。
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-
-/**
- * 仓库根。`--repo` 必须在这里解析，不能在下面的 main() 里：
- * checkChangelog 是同步函数，C9 死链与 C11 pom 检查都在它内部直接读 REPO，
- * 等 main() 拿到参数时已经晚了。本仓其余门禁（check-docs / check-bstats-buckets /
- * check-readme-version）都支持 --repo，这个漏了，于是 local-gate.ps1 传 --repo 时
- * 它仍查本仓库——在 CI 或换机器下路径解析失败会被读成"通过"。
- */
-const REPO_ARG_AT_LOAD = (() => {
-  const a = process.argv.slice(2);
-  const i = a.indexOf('--repo');
-  return i >= 0 && a[i + 1] ? a[i + 1] : null;
-})();
-const REPO = path.resolve(REPO_ARG_AT_LOAD ?? path.join(HERE, '..'));
 
 // ---------------------------------------------------------------------------
-// 规则常量（全部取自规范正文，每条带出处）
+// 规则常量
 // ---------------------------------------------------------------------------
 
-/** §3.2 分类白名单。8 个，用不上的整节不写。 */
-const ALLOWED_H3 = new Set([
-  'Fixed', 'Added', 'Changed', 'Deprecated', 'Removed', 'Security', 'Issues', 'Upgrade notes',
-]);
+/**
+ * 两份文档共用的 `###` 分类白名单。
+ *
+ * 顺序即规则要求的顺序：Fixed → Added → Changed → 其它 → Upgrade notes。
+ * `Issues` 只对 CHANGELOG 合法（Release 侧要求不开小节，写进正文末尾）。
+ */
+const ORDERED = ['Fixed', 'Added', 'Changed', 'Deprecated', 'Removed', 'Security'];
+const UPGRADE = 'Upgrade notes';
+const ISSUES = 'Issues';
 
 /**
- * §2.2 / §规则：版本号的正则。
+ * 内部流程词。出现在面向用户的文档里，说明作者在跟评审者说话。
  *
- * 必须允许 `-SNAPSHOT-fixN`（本项目实际版本号形态），也允许 `[YANKED]` 后缀。
- * 不允许 `v` 前缀：规范 §2.2 实测 `## [v1.4.4]` 会导致 CI 一行都抓不到。
- *
- * 后缀必须**以字母开头**（`SNAPSHOT` / `rc` / `beta`），不能是数字。
- * 这一条是自检逼出来的：`(?:-[A-Za-z0-9.-]+)?` 会把区间写法 `1.4.4-1.4.5`
- * 当成"版本 1.4.4 带后缀 -1.4.5"而放行。区间不是版本号，而且这类标题的
- * 提取结果会静默变成占位符。加一个字母开头的要求即可排除，且不影响任何真实版本号。
+ * 两条设计约束，都是踩出来的：
+ *   1. 词要够长、够专有。只写「门禁」会把用户可见的「门禁框」（dsh 里的一个对话框的名字）
+ *      一起报出来——实测 6 处全是误报。所以写成「门禁通过」「门禁修复」这种流程说法。
+ *   2. 不列「验证」「测试」这类正常中文词。它们既是流程词也是产品词，
+ *      在正文里出现是合理的，靠脚本分不出来，留给人工判断。
  */
-const VER_IN_BRACKETS = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z][A-Za-z0-9.-]*)?$/;
-
-/**
- * §2.4 / §8.1「日期是单日 ISO，不是区间、不是 10-17」。
- *
- * 标题形态：`## [版本] — 主题 — YYYY-MM-DD` 或 `## [版本] — YYYY-MM-DD`。
- * 只要标题里有日期，就必须是这个形态；没有日期只允许出现在 Unreleased /
- * 或明确标注 [YANKED] 的历史条目（规范 §2.1 的四种合法写法之一含 [YANKED]，
- * 但它仍带日期，所以这里不额外放行无日期）。
- */
-const ISO_DATE = /\b\d{4}-\d{2}-\d{2}\b/;
-
-/** §8.1 / §规则4：标题里不许出现的内部编号。 */
-const INTERNAL_NUMBERS = [
-  { re: /\bWave\s*\d+/i, name: 'Wave N' },
-  { re: /\bround\s*\d+/i, name: 'roundN' },
-  { re: /\bUPHELD\b/, name: 'UPHELD' },
-  { re: /\bP[0-9]-[0-9A-Za-z]+/, name: 'P1-S3 这类内部优先级编号' },
-  { re: /第\s*[0-9]+\s*轮/, name: '第 N 轮' },
-  { re: /\bAgent\b/, name: 'Agent' },
-  { re: /编排者/, name: '编排者' },
-  { re: /锐评/, name: '锐评' },
-  { re: /流水账/, name: '流水账' },
-  { re: /\bS[0-9]+-A\b/, name: 'S2-A 这类内部切片号' },
+const INTERNAL_TERMS = [
+  'Wave ', 'round1', 'round2', 'UPHELD', '锐评', '编排者',
+  '门禁通过', '门禁修复', '门禁前置', '补门禁', '门禁结论', '跑门禁', '门禁有效性',
+  '变异存活', '第五波次', '红队审查', '结构钉', '返工',
 ];
 
 /**
- * §8.1「没有一处 `docs/...` 路径引用（仓库里不存在）」。
+ * 版本号：允许 `1.4.5-SNAPSHOT-fix4` / `0.1.6-SNAPSHOT-fix26` / `2.3.1`。
+ * 后缀必须允许连字符（`-SNAPSHOT-fix4` 有两个 `-`）。
  *
- * 规范 §5.2 把「内部文档路径」列为「一律移出」的第 6 类，并实测本仓有 23 处死链。
- * 判据：出现 `docs/<数字>-<字母>…/*.md` 或 `docs/<名>/<名>.md` 形态且仓库里没有该目录。
+ * 后缀必须**以字母开头**（`SNAPSHOT` / `rc` / `beta`），不能是数字。
+ * 这一条是 [14] 逼出来的：放宽成 `[A-Za-z0-9.-]+` 会把区间写法 `1.4.4-1.4.5`
+ * 当成「版本 1.4.4 带后缀 -1.4.5」而放行——区间不是版本号，而且这类标题的
+ * 提取结果会静默变成占位符。加一个字母开头的要求即可排除，不影响任何真实版本号。
  */
-const DOCS_PATH = /(?:^|[\s`(])(docs\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.md)/g;
+const VERSION_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z][A-Za-z0-9.-]*)?$/;
 
 /**
- * §8.2 旧 bash 版只写「门禁」一个词，把 dsh 里用户可见的「门禁框」全报成误报。
- * 这里的词表只放**只可能出现在过程记录里**的词，且判据是「密度」不是「出现」（§8.3 第 [9] 项）。
+ * [13] 仓库内死链：`docs/<名>/<文件>.md` 形态，且仓库里没有这个路径。
+ *
+ * 规范 §5.2 把「内部文档路径」列为「一律移出」的第 6 类，§8.1 的自检清单
+ * 也写着「没有一处 `docs/...` 路径引用（仓库里不存在）」。
+ * 死链在 GitHub 上点开是 404，而克隆下来的仓库里根本没这个目录。
  */
-const PROCESS_WORDS = ['变异存活', '编排者', '锐评', 'javap', 'BUILD SUCCESS'];
+const DOCS_PATH_RE = /(?:^|[\s`(])(docs\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.md)/g;
 
-/** 每段正文里这些词出现超过这个数就算泄漏（§8.3 第 [9] 项给的门槛是 3）。 */
-const PROCESS_WORD_THRESHOLD = 3;
+const H2_RE = /^## (.*)$/;
+const H3_RE = /^### (.*)$/;
+const ISO_DATE_TAIL = /[0-9]{4}-[0-9]{2}-[0-9]{2}[ \t]*$/;
 
 // ---------------------------------------------------------------------------
-// 单文件校验
+// 解析
 // ---------------------------------------------------------------------------
 
-function checkChangelog(text, opts = {}) {
-  // opts.fs === false 时跳过依赖真实文件系统的检查（C9 死链、C11 pom 版本）。
-  // 自检用这种模式：它构造的是合成文本，那些路径与 pom 在本机不存在或不对应，
-  // 留着会让每个自检用例都多出无关的 warning，把真正的期望值淹掉。
-  const useFs = opts.fs !== false;
-  const problems = [];
-  const warnings = [];
-  const lines = text.split('\n');
+/** 去掉行尾 CR，兼容 CRLF。 */
+const strip = (s) => s.replace(/\r$/, '');
 
-  const push = (rule, line, detail) => problems.push({ rule, line, detail });
-  const warn = (rule, line, detail) => warnings.push({ rule, line, detail });
+/**
+ * 把文档切成版本段。
+ * 只有 `## [` 开头的行才是段边界——这是 build.yml 提取器的判据（规范 §2.2）。
+ */
+function parseSections(text) {
+  const lines = text.split('\n').map(strip);
+  const sections = [];
+  let cur = null;
+  let inFence = false;
 
-  // ---- H2 段落切分：这是后续所有检查的基础 ----
-  //
-  // 只认 `## ` 开头。规范 §2.6 说明：不带 `[版本]` 的裸 `##` 会被 CI 提取器
-  // 算进上一段（因为提取器只以 `## [` 为边界），所以裸 `##` 本身要判违规。
-  const h2s = [];
-  lines.forEach((l, i) => {
-    if (l.startsWith('## ')) h2s.push({ line: i, text: l });
+  lines.forEach((line, i) => {
+    if (/^\s*```/.test(line)) inFence = !inFence;
+
+    const h2 = !inFence && H2_RE.exec(line);
+    if (h2) {
+      cur = { lineNo: i + 1, title: h2[1].trim(), raw: line, h3: [], body: [] };
+      sections.push(cur);
+      return;
+    }
+    if (cur) {
+      const h3 = !inFence && H3_RE.exec(line);
+      if (h3) cur.h3.push({ lineNo: i + 1, name: h3[1].trim() });
+      else cur.body.push(line);
+    }
   });
-
-  // ---- C1：版本号唯一性（§3.6，A 级，后果是 Release 正文静默截断）----
-  //
-  // 这是整份规范里最重要的一条。CI 的 awk 在第一个匹配的 `## [` 开始、
-  // 遇到下一个 `## [` 就停，所以同一个版本号开两次就会丢弃后半部分。
-  // 规范实测：1.1.0 开 10 次 → 丢 92%，1.3.0 开 14 次 → 丢 89%。
-  const verCount = new Map();
-  for (const h of h2s) {
-    const m = /^## \[([^\]]+)\]/.exec(h.text);
-    if (!m) continue;
-    const v = m[1];
-    if (!verCount.has(v)) verCount.set(v, []);
-    verCount.get(v).push(h.line + 1);
-  }
-  for (const [v, ls] of verCount) {
-    if (ls.length > 1) {
-      push('C1-DUPLICATE-VERSION', ls[0],
-        `版本 ${v} 被开了 ${ls.length} 个 ## 标题（行 ${ls.join(', ')}）。`
-        + 'CI 提取器遇到第二个 ## [ 就停，后半部分不会出现在 Release 页');
-    }
-  }
-
-  // ---- C2：裸 `##` 标题（§2.6，A 级）----
-  //
-  // 不带 `[` 的 `##` 会让提取器把它算进上一段。规范给的例子：
-  // `## 1.3.0 流水账索引` 会被吞进 1.4.4 的提取结果。
-  for (const h of h2s) {
-    if (!h.text.startsWith('## [')) {
-      push('C2-BARE-H2', h.line + 1,
-        `裸 ## 标题（没有 [版本号]）：${JSON.stringify(h.text.trim())}。`
-        + 'CI 不把它当分段边界，它的内容会被算进上一段');
-    }
-  }
-
-  // ---- C3：标题形态与日期（§2.1 / §2.4）----
-  for (const h of h2s) {
-    const t = h.text.trim();
-    if (!t.startsWith('## [')) continue; // 已由 C2 报过
-    const m = /^## \[([^\]]+)\](.*)$/.exec(t);
-    if (!m) continue;
-    const ver = m[1];
-    const rest = m[2];
-
-    if (ver === 'Unreleased') {
-      // §3.4：Unreleased 不能加主题和日期
-      if (rest.trim() !== '') {
-        push('C3-UNRELEASED-HAS-SUFFIX', h.line + 1,
-          `## [Unreleased] 后面不该有内容（实际：${JSON.stringify(rest.trim())}）。`
-          + '规范 §3.4：加了主题和日期它就从「待发布池」变成了某个版本的又一段');
-      }
-      continue;
-    }
-
-    // §2.2：不允许 v 前缀
-    if (/^v/.test(ver)) {
-      push('C3-V-PREFIX', h.line + 1,
-        `版本号带 v 前缀（${ver}）：规范 §2.2 实测 CI 一行都抓不到`);
-      continue;
-    }
-    // 版本号形态
-    if (!VER_IN_BRACKETS.test(ver)) {
-      push('C3-BAD-VERSION-FORM', h.line + 1,
-        `方括号里不是合法版本号：${JSON.stringify(ver)}`);
-    }
-
-    // 已发布版本必须有单日 ISO 日期
-    const body = rest.replace(/\[YANKED\]/g, '').trim();
-    if (!ISO_DATE.test(body)) {
-      push('C3-NO-ISO-DATE', h.line + 1,
-        `已发布版本的标题里没有单日 ISO 日期（YYYY-MM-DD）：${JSON.stringify(t)}`);
-    } else {
-      // §2.1 的形态是 `## [版本号] — 主题 — YYYY-MM-DD`：**日期在最后**。
-      // 省略主题时是 `## [版本号] — YYYY-MM-DD`（主题为空，日期仍是最后一段）。
-      //
-      // 为什么要单独查这条：第一版只查了「标题里有没有 ISO 日期」，于是
-      // `## [1.4.4] — 2026-11-15 — 关掉的模块不再输出 0`（日期在中间）被判 PASS。
-      // 12 份合并稿里 11 份都是这么写的，门禁一个都没拦住——这是典型的
-      // 「判据存在但抓不到实际错法」，比没有判据更危险（它给了虚假的安心）。
-      //
-      // 判据：去掉版本号方括号与 [YANKED] 后，按 em dash 切段，
-      // 最后一段必须是 ISO 日期。只有一段时它就是日期（无主题）。
-      //
-      // 切分用 `/\s*—\s*/` 而不是 `/\s+—\s+/`：标题去掉 `## [版本]` 之后
-      // 剩下的部分以 ` — ` 开头（前面没有空白），要求前置空白会整串不切，
-      // 于是 `## [1.4.4] — 2026-11-15` 被判成「日期不在最后」——自检当场抓到了。
-      const segments = body.split(/\s*—\s*/).map((s) => s.trim()).filter(Boolean);
-      const last = segments[segments.length - 1] || '';
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(last)) {
-        push('C3-DATE-NOT-LAST', h.line + 1,
-          `日期不在标题最后一段（规范 §2.1 形态是 \`## [版本号] — 主题 — YYYY-MM-DD\`）：`
-          + `${JSON.stringify(t)}。`
-          + `切段后最后一段是 ${JSON.stringify(last)}，应为 YYYY-MM-DD`);
-      }
-    }
-    // §2.4：不许日期区间、不许 10-17 这种省略年份
-    if (/～|~|\d{4}年/.test(body) || /\d{1,2}\/\d{1,2}/.test(body)) {
-      push('C3-DATE-RANGE', h.line + 1,
-        `标题里用了日期区间或非 ISO 写法：${JSON.stringify(t)}。`
-        + '规范 §2.4：一个版本只有一个发布时刻，区间描述的是工作跨度');
-    }
-
-    // §8.1：主题里不许内部编号
-    for (const { re, name } of INTERNAL_NUMBERS) {
-      if (re.test(rest)) {
-        push('C3-INTERNAL-NUMBER-IN-TITLE', h.line + 1,
-          `标题里出现内部编号「${name}」：${JSON.stringify(t)}`);
-      }
-    }
-  }
-
-  // ---- C4：Unreleased 唯一且置顶（§3.4，A 级）----
-  const unrelLines = h2s.filter((h) => /^## \[Unreleased\]/.test(h.text)).map((h) => h.line + 1);
-  if (unrelLines.length > 1) {
-    push('C4-MULTIPLE-UNRELEASED', unrelLines[1],
-      `## [Unreleased] 出现 ${unrelLines.length} 次（行 ${unrelLines.join(', ')}）。`
-      + '规范 §3.4：整个文件只允许一个，它唯一用途是「发布前攒改动」');
-  }
-  if (unrelLines.length === 1 && h2s.length > 0 && h2s[0].line + 1 !== unrelLines[0]) {
-    push('C4-UNRELEASED-NOT-FIRST', unrelLines[0],
-      '## [Unreleased] 不在最上方（第一个 H2 是 ' + JSON.stringify(h2s[0].text.trim()) + '）');
-  }
-
-  // ---- C5：`###` 白名单（§3.2，B 级）----
-  const h3s = [];
-  lines.forEach((l, i) => {
-    if (l.startsWith('### ')) h3s.push({ line: i, title: l.slice(4).trim() });
-  });
-  for (const h of h3s) {
-    if (!ALLOWED_H3.has(h.title)) {
-      push('C5-H3-NOT-WHITELISTED', h.line + 1,
-        `分类 ${JSON.stringify(h.title)} 不在 8 个白名单里。`
-        + `允许：${[...ALLOWED_H3].join(' / ')}`);
-    }
-    // §3.2：分类标题后不加主题
-    if (/\s+[—–-]\s+/.test(h.title)) {
-      push('C5-H3-HAS-TOPIC', h.line + 1,
-        `分类标题后跟了主题：${JSON.stringify(h.title)}。`
-        + '主题应写进条目的加粗开头，否则同段会出现两个 ### Added');
-    }
-  }
-
-  // ---- C6：同段内分类不重复（规则 1 / §8.3 [7]）----
-  const seenInSection = new Map();
-  let curSectionStart = 0;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].startsWith('## ')) {
-      seenInSection.clear();
-      curSectionStart = i;
-      continue;
-    }
-    if (!lines[i].startsWith('### ')) continue;
-    const title = lines[i].slice(4).trim();
-    if (!ALLOWED_H3.has(title)) continue; // 非白名单已由 C5 报
-    if (seenInSection.has(title)) {
-      push('C6-DUPLICATE-H3-IN-SECTION', i + 1,
-        `同一版本段内 ${JSON.stringify(title)} 出现两次（首次在第 ${seenInSection.get(title)} 行，`
-        + `本段起始第 ${curSectionStart + 1} 行）`);
-    } else {
-      seenInSection.set(title, i + 1);
-    }
-  }
-
-  // ---- C7：已发布段落不得为空（§8.3 [8]）----
-  //
-  // 空段会让文件变长、扫读变慢；Keep a Changelog 明确要求删掉空节。
-  // 判据：从该 `##` 到下一个 `##` 之间，除了标题行与空行，没有任何内容行。
-  for (let k = 0; k < h2s.length; k++) {
-    const start = h2s[k].line;
-    const end = k + 1 < h2s.length ? h2s[k + 1].line : lines.length;
-    if (/Unreleased/.test(h2s[k].text)) continue; // 待发布池允许为空
-    const hasContent = lines.slice(start + 1, end).some((l) => l.trim() !== '' && l.trim() !== '---');
-    if (!hasContent) {
-      push('C7-EMPTY-SECTION', start + 1,
-        `空段：${JSON.stringify(h2s[k].text.trim())}`);
-    }
-  }
-
-  // ---- C8：内部流程词密度（§8.3 [9]）----
-  //
-  // 词表只放不可能出现在用户可见文案里的词。规范提醒过：旧 bash 版把「门禁」写进词表，
-  // 结果 dsh 项目里用户可见的「门禁框」被全报成误报（实测 6 处）。
-  //
-  // 判据是**出现次数**而不是**出现行数**：同一行里堆四次和分散在四行，
-  // 对读者造成的噪声是一样的。第一版写成数行数，于是「一行写四次」被放过，
-  // 自检用例当场抓到了这个偏离。
-  for (const w of PROCESS_WORDS) {
-    let count = 0;
-    for (const l of lines) {
-      const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      count += (l.match(new RegExp(escaped, 'g')) || []).length;
-    }
-    if (count > PROCESS_WORD_THRESHOLD) {
-      push('C8-PROCESS-WORD-DENSITY', 0,
-        `内部流程词「${w}」出现 ${count} 次（阈值 ${PROCESS_WORD_THRESHOLD}）。`
-        + '过程记录应移进 DEVLOG，产品事实才留 CHANGELOG');
-    }
-  }
-
-  // ---- C9：仓库外死链（§5.2 第 6 类 / §8.1）----
-  if (useFs) {
-    lines.forEach((l, i) => {
-      for (const m of l.matchAll(DOCS_PATH)) {
-        const rel = m[1];
-        const abs = path.join(REPO, rel);
-        if (!fs.existsSync(abs)) {
-          push('C9-DEAD-DOCS-LINK', i + 1,
-            `指向仓库内不存在的路径 ${rel}（GitHub 上点开是 404）`);
-        }
-      }
-    });
-  } else {
-    // 自检模式下仍要能被测到：凡是 `docs/xx/yy.md` 形态一律报，不做存在性判断。
-    lines.forEach((l, i) => {
-      for (const m of l.matchAll(DOCS_PATH)) {
-        push('C9-DEAD-DOCS-LINK', i + 1, `指向 docs/ 下路径 ${m[1]}（自检模式：不做存在性判断）`);
-      }
-    });
-  }
-
-  // ---- C10：CI 提取模拟（§8.3 [11]）----
-  //
-  // 对每个已发布版本跑一次真的提取，确认结果里有正文。
-  // 这条能抓到「标题写对了但段内是空的」这类问题。
-  for (const [v] of verCount) {
-    if (v === 'Unreleased') continue;
-    const extracted = simulateExtract(lines, v);
-    const hasBody = extracted.some((l) => /^(>|-|\*|\*\*|[A-Za-z])/.test(l.trim()) && l.trim() !== '');
-    if (!hasBody) {
-      push('C10-EXTRACT-EMPTY', 0,
-        `CI 提取 ${v} 的结果里没有正文（模拟 build.yml 的 awk）`);
-    }
-  }
-
-  // ---- C11：pom 版本有对应段落（§8.3 [10]）----
-  //
-  // 自检时走 opts.pomVersion：这条规则原本是 `useFs === false` 直接跳过，
-  // 于是它**一次都没有被自检覆盖过**——把整条规则删掉、或把判据写反，
-  // 自检仍然 22/22 全绿。注入版本号之后它变得可测，且不必依赖真实 pom.xml。
-  //
-  // 为什么是 warning 而不是 problem：开发中间态（pom 已 bump、段还没写）是合法的；
-  // 但 `--strict` 会把它升级为失败，发布前用 `--strict` 跑一遍即可拦住。
-  const injectedVersion = typeof opts.pomVersion === 'string' ? opts.pomVersion : null;
-  if (injectedVersion !== null) {
-    if (!verCount.has(injectedVersion)) {
-      warn('C11-POM-VERSION-NO-SECTION', 0,
-        `pom.xml 版本是 ${injectedVersion}，但 CHANGELOG 里没有 ## [${injectedVersion}] 段`);
-    }
-  } else if (useFs) {
-    const pomPath = path.join(REPO, 'pom.xml');
-    if (fs.existsSync(pomPath)) {
-      const pom = fs.readFileSync(pomPath, 'utf8');
-      const pm = /<version>([^<]+)<\/version>/.exec(pom);
-      if (pm) {
-        const pv = pm[1].trim();
-        if (!verCount.has(pv)) {
-          warn('C11-POM-VERSION-NO-SECTION', 0,
-            `pom.xml 版本是 ${pv}，但 CHANGELOG 里没有 ## [${pv}] 段`);
-        }
-      }
-    }
-  }
-
-  return { problems, warnings };
+  return sections;
 }
 
 /**
- * 模拟 `build.yml` 的提取器（规范 §2.2 抄了那 9 行 awk）。
+ * 取一个 `##` 段的版本号。
  *
- * 为什么要在这里重写一遍而不直接调脚本：这个门禁要在没有 CI 的环境下也能跑，
- * 而「提取器会怎么切段」是 C1/C2/C10 三条判据的根据。把逻辑抄一份在这里，
- * 一旦 CI 那边改了，这里会立刻不一致——这是有意的摩擦点，比两边都静默好。
+ * 两类文件的标题形态不同，这是为什么不能共用一套正则：
+ *   CHANGELOG → `## [1.4.6] — 主题 — 2026-11-28`（方括号是 CI 提取器的判据）
+ *   RELEASES  → `## 0.1.6-SNAPSHOT-fix26`（纯版本号，其余内容在正文）
+ *
+ * 返回 { version, rest } 或 null（表示这一行不是版本段）。
  */
-function simulateExtract(lines, version) {
-  const out = [];
-  let started = false;
-  for (const l of lines) {
-    if (l.startsWith('## [')) {
-      if (started) break;
-      // 规范 §2.2 抄的是 awk 的 `substr($0, 5)` —— awk 的字符串下标从 1 起算，
-      // 所以第 5 个字符是 `[` 之后的第一位。JS 的 slice 从 0 起算，等价写法是 slice(4)。
-      // 这个差一位如果照抄会得到空字符串，于是 C10 对每个版本都报"提取结果没有正文"——
-      // 自检的第一版就是这么被抓出来的（基线全红）。
-      const rest = l.slice(4);
-      const i = rest.indexOf(']');
-      if (i > 0 && rest.slice(0, i) === version) started = true;
-    }
-    if (started) out.push(l);
+function sectionVersion(raw, kind) {
+  if (kind === 'changelog') {
+    const v = bracketVersion(raw);
+    return v === null ? null : { version: v, rest: raw };
   }
-  return out;
+  // RELEASES：`## ` 后第一个空白分出的词必须是版本号
+  const body = raw.replace(/^## /, '').trim();
+  const first = body.split(/[\s—]/)[0];
+  if (!VERSION_RE.test(first)) return null;
+  return { version: first, rest: body };
+}
+function bracketVersion(raw) {
+  if (!raw.startsWith('## [')) return null;
+  // `## [` 是 4 个字符（# # 空格 [）。规范里那段 awk 写 substr($0,5) 是 awk 的 1 起算，
+  // 对应 JS 的 slice(4)。写成 slice(5) 会丢掉版本号首位（1.4.6 → .4.6）。
+  const rest = raw.slice(4);
+  const i = rest.indexOf(']');
+  if (i <= 0) return null;
+  return rest.slice(0, i);
+}
+
+// ---------------------------------------------------------------------------
+// 检查
+// ---------------------------------------------------------------------------
+
+/**
+ * 从仓库的 pom.xml 取 `<version>`。
+ *
+ * 只取第一个 `<version>` 是不够的——pom 里 `<dependency>` 也带 version，而依赖块通常
+ * 排在项目版本之后。这里取 `<modelVersion>` 之后、第一个不在 `<dependency>` /
+ * `<parent>` / `<properties>` 块里的 `<version>`。实测 PerfScope 的 pom：
+ * 第 28 行是项目版本，第 73 行起才是依赖。
+ *
+ * 取不到时返回 null（不是空串）——「读不到」与「版本是空」是两件事。
+ */
+function readPomVersion(root) {
+  const p = path.join(root, 'pom.xml');
+  if (!fs.existsSync(p)) return null;
+  let text;
+  try { text = fs.readFileSync(p, 'utf8'); } catch { return null; }
+  // 去掉注释，避免被注释里的 <version> 误导
+  text = text.replace(/<!--[\s\S]*?-->/g, '');
+  const deps = /<(dependencies|dependencyManagement|parent|properties|plugins|pluginManagement)>[\s\S]*?<\/\1>/g;
+  const slim = text.replace(deps, '');
+  const m = /<version>\s*([^<\s]+)\s*<\/version>/.exec(slim);
+  return m ? m[1] : null;
+}
+
+function check(text, kind, opts = {}) {
+  const findings = [];
+  // lines 只保留前 5 个行号用于展示，total 记全量，避免几百行输出淹掉结论
+  const add = (rule, msg, lines) => {
+    const all = lines || [];
+    findings.push({ rule, msg, lines: all.slice(0, 5), total: all.length });
+  };
+  const sections = parseSections(text);
+  const isChangelog = kind === 'changelog';
+
+  const allowedH3 = new Set([...ORDERED, UPGRADE, ...(isChangelog ? [ISSUES] : [])]);
+
+  // [1] 版本号唯一：同一版本号只允许一个 ## 标题（规范 §3.6，A 级）
+  const seen = new Map();
+  for (const s of sections) {
+    const v = sectionVersion(s.raw, kind)?.version;
+    if (!v || v === 'Unreleased') continue;
+    if (!seen.has(v)) seen.set(v, []);
+    seen.get(v).push(s.lineNo);
+  }
+  for (const [v, lns] of seen) {
+    if (lns.length > 1) {
+      add('1', `版本号 [${v}] 出现 ${lns.length} 次（提取器只取第一段，其余静默丢失）`, lns);
+    }
+  }
+
+  // [2] 已发布版本标题必须以 ISO 单日结尾（允许其后跟 [YANKED]）
+  // 只对 CHANGELOG 适用：RELEASES 的标题是纯版本号，本来就没有日期。
+  if (isChangelog) {
+    for (const s of sections) {
+      const v = sectionVersion(s.raw, kind)?.version;
+      if (v === null || v === undefined || v === 'Unreleased') continue;
+      // 去掉尾部 [YANKED] 再判——规范 §2.1 明确允许这个标记
+      const withoutYanked = s.raw.replace(/[ \t]*\[YANKED\][ \t]*$/, '');
+      if (!ISO_DATE_TAIL.test(withoutYanked)) {
+        add('2', '已发布版本的标题行尾不是 ISO 单日日期', [s.lineNo]);
+      }
+    }
+  }
+
+  // [3] 日期不许区间 / 斜杠 / 中文年月
+  for (const s of sections) {
+    if (sectionVersion(s.raw, kind) === null) continue;
+    if (/～|~|[0-9]{4}年|[0-9]{1,2}\/[0-9]{1,2}/.test(s.raw)) {
+      add('3', '标题里是日期区间或非 ISO 写法（一个版本只有一个发布时刻）', [s.lineNo]);
+    }
+  }
+
+  // [4] 标题不含内部流程编号
+  for (const s of sections) {
+    if (sectionVersion(s.raw, kind) === null) continue;
+    const hit = INTERNAL_TERMS.filter((w) => s.raw.includes(w));
+    if (hit.length) add('4', `标题含内部编号：${hit.join('、')}`, [s.lineNo]);
+  }
+
+  // [5] 不带方括号的 ## 标题（会被吞进上一段，规范 §2.6，A 级）
+  // 只对 CHANGELOG 适用：RELEASES 的标题形态本来就是 `## 0.1.6-SNAPSHOT-fix26`，没有方括号。
+  if (isChangelog) {
+    for (const s of sections) {
+      if (sectionVersion(s.raw, kind) === null) {
+        add('5', `## 标题不带 [版本号]，会被上一段吞掉：「${s.title}」`, [s.lineNo]);
+      }
+    }
+  }
+
+  // [6] Unreleased 唯一且置顶（只有 CHANGELOG 要求）
+  if (isChangelog) {
+    const unrel = sections.filter((s) => sectionVersion(s.raw, kind)?.version === 'Unreleased');
+    if (unrel.length > 1) {
+      add('6', `## [Unreleased] 出现 ${unrel.length} 次（只允许一个）`, unrel.map((s) => s.lineNo));
+    }
+    const first = sections.find((s) => sectionVersion(s.raw, kind) !== null);
+    if (unrel.length === 1 && first && sectionVersion(first.raw, kind)?.version !== 'Unreleased') {
+      add('6', '## [Unreleased] 不在最上方', [unrel[0].lineNo]);
+    }
+  }
+
+  // [7] ### 白名单 + 不带主题
+  const badTitles = [];
+  for (const s of sections) {
+    for (const h of s.h3) {
+      if (!allowedH3.has(h.name)) {
+        // 区分两种：自创分类，还是「分类 — 主题」
+        const base = h.name.split(/\s+—\s+|\s+-\s+/)[0].trim();
+        const why = allowedH3.has(base)
+          ? `分类标题后带了主题（应写进条目，「${h.name}」）`
+          : `不在白名单里（「${h.name}」）`;
+        badTitles.push({ lineNo: h.lineNo, why });
+      }
+    }
+  }
+  if (badTitles.length) {
+    // 按「不合规标题名」聚合，避免几百行输出淹掉真正的结论
+    const byName = new Map();
+    for (const b of badTitles) {
+      if (!byName.has(b.why)) byName.set(b.why, []);
+      byName.get(b.why).push(b.lineNo);
+    }
+    const top = [...byName].sort((a, b) => b[1].length - a[1].length);
+    add('7', `${badTitles.length} 个 ### 标题不合规（${byName.size} 种）`, []);
+    for (const [why, lns] of top.slice(0, 6)) {
+      findings.push({ rule: '7', msg: `${lns.length} 处：${why}`, lines: lns.slice(0, 3) });
+    }
+    if (top.length > 6) {
+      findings.push({ rule: '7', msg: `…… 另有 ${top.length - 6} 种，用 --json 看全量`, lines: [] });
+    }
+  }
+
+  // [8] 同一段内分类不重复（规范规则 1）
+  for (const s of sections) {
+    const counts = new Map();
+    for (const h of s.h3) counts.set(h.name, (counts.get(h.name) || 0) + 1);
+    for (const [name, n] of counts) {
+      if (n > 1) {
+        add('8', `同一版本段内「### ${name}」出现 ${n} 次`, s.h3.filter((h) => h.name === name).map((h) => h.lineNo));
+      }
+    }
+  }
+
+  // [9] 已发布段落不得为空
+  for (const s of sections) {
+    const v = sectionVersion(s.raw, kind)?.version;
+    if (v === null || v === undefined || v === 'Unreleased') continue;
+    const meaningful = s.body.filter((l) => l.trim() && !/^---[ \t]*$/.test(l));
+    if (meaningful.length === 0) add('9', '版本段是空的', [s.lineNo]);
+  }
+
+  // [10] 分类顺序（只报，不阻断；规范 §3.1 是 C 级）
+  for (const s of sections) {
+    const names = s.h3.map((h) => h.name).filter((n) => ORDERED.includes(n));
+    const rank = (n) => ORDERED.indexOf(n);
+    for (let i = 1; i < names.length; i++) {
+      if (rank(names[i]) < rank(names[i - 1])) {
+        add('10', `分类顺序 ${names[i - 1]} 在 ${names[i]} 之前（应为 ${ORDERED.join(' → ')}）`, [s.lineNo]);
+        break;
+      }
+    }
+  }
+
+  // [11] 内部流程词密度（正文，>3 次视为泄漏）
+  //
+  // ⚠️ 需要排除「同形但不同义」的用法，否则会把技术事实报成流程泄漏。
+  // 实测（PerfScope 1.3.0 段）：`round2` 既是批次编号，也是 `MathUtil.round2()`
+  // 这个**方法名**。表格里 `round2(NaN)` / `round2(0.005) = 0.01` 是边界行为说明，
+  // 报成「内部流程词出现 3 次」会把一条真正的技术记录判红。
+  // 判据：后面紧跟 `(` 的是方法调用/签名，不算流程词。
+  //
+  // 补充（PerfScope 1.3.0 实测）：`round2` 还大量出现为**标识符与文件名**——
+  //   `\`round2\` / \`round4\` / describeThrowable`（方法名列表）
+  //   `round1-05-verify-r2-fix-01.md`（产物文件名）
+  //   `fix/audit-round2-batch`（分支名）
+  // 它们和「第 N 轮」是同一个字形但完全不同的东西。判据：紧邻 `` ` `` 或 `-` 或 `/` 的不算。
+  const FLOW_EXEMPT = /(round\d+)\s*\(/g;
+  const IDENT_LIKE = (text, word) => {
+    // 逐个出现位置判断：前后紧邻 `-` `/` `_` 或成对反引号包裹的，视为标识符
+    const re = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
+    let m, flowCount = 0, identCount = 0;
+    while ((m = re.exec(text)) !== null) {
+      const before = text.slice(Math.max(0, m.index - 1), m.index);
+      const after = text.slice(m.index + m[0].length, m.index + m[0].length + 1);
+      if (/[-/_]/.test(before) || /[-/_]/.test(after)) { identCount++; continue; }
+      const tickBefore = text.lastIndexOf('`', m.index);
+      const tickAfter = text.indexOf('`', m.index + m[0].length);
+      if (tickBefore >= 0 && tickAfter >= 0) {
+        const inner = text.slice(tickBefore + 1, tickAfter);
+        // 反引号里只有这个词 → 是被引用的标识符
+        if (inner.trim() === m[0]) { identCount++; continue; }
+      }
+      flowCount++;
+    }
+    return { flowCount, identCount };
+  };
+  const bodyText = text.split('\n').map(strip).join('\n');
+  const exempted = new Map(); // 词 -> 被豁免的次数
+  const bodyWithoutCalls = bodyText.replace(FLOW_EXEMPT, (m, w) => {
+    exempted.set(w, (exempted.get(w) || 0) + 1);
+    return '\u0000'.repeat(m.length);
+  });
+  for (const w of INTERNAL_TERMS) {
+    const { flowCount, identCount } = IDENT_LIKE(bodyWithoutCalls, w.trim());
+    if (flowCount > 3) {
+      const ex = exempted.get(w.trim()) || 0;
+      add('11', `内部流程词「${w.trim()}」出现 ${flowCount} 次`
+        + (ex + identCount ? `（另有 ${ex + identCount} 处是方法调用或标识符，已排除）` : ''), []);
+    }
+  }
+
+  // [12] 每段必须能提取到正文（模拟 CI）
+  for (const s of sections) {
+    const v = sectionVersion(s.raw, kind)?.version;
+    if (v === null || v === undefined || v === 'Unreleased') continue;
+    const meaningful = s.body.filter((l) => l.trim() && !/^---[ \t]*$/.test(l));
+    if (meaningful.length === 0) add('12', `版本 [${v}] 提取不到正文`, [s.lineNo]);
+  }
+
+  // [13] 仓库内死链（规范 §5.2 第 6 类 / §8.1）
+  //
+  // 只有拿到 --repo 才能判「仓库里有没有这个路径」；自检模式没有仓库，
+  // 凡是 docs/xx/yy.md 形态一律报，用作判据本身的自检。
+  {
+    const fsCheck = opts.repoRoot != null;
+    const root = opts.repoRoot;
+    for (const s of sections) {
+      const all = [s.raw, ...s.body];
+      all.forEach((line, idx) => {
+        for (const m of line.matchAll(DOCS_PATH_RE)) {
+          const rel = m[1];
+          if (fsCheck && fs.existsSync(path.join(root, rel))) continue;
+          add('13', `指向仓库内不存在的路径 ${rel}（GitHub 上点开是 404）`, [s.lineNo + idx]);
+        }
+      });
+    }
+  }
+
+  // [14] 方括号里的版本号形态（只对 CHANGELOG）
+  //
+  // 挡住「方括号里不是合法的 主.次.修订」：少写一段、写成日期、写成范围。
+  // CI 提取器按标题逐字匹配版本号，形态不合法的那一段永远提取不到，
+  // Release 正文会静默变成占位符，而文件本身看起来完全正常。
+  if (isChangelog) {
+    for (const s of sections) {
+      if (!s.raw.startsWith('## [')) continue;
+      const v = bracketVersion(s.raw);
+      if (v === null) continue;
+      if (v === 'Unreleased') continue; // [6] 管它
+      if (VERSION_RE.test(v)) continue;
+      add('14', `方括号里不是合法版本号：${JSON.stringify(v)}`, [s.lineNo]);
+    }
+  }
+
+  // [15] pom 版本有对应段落（只对 CHANGELOG，且要有仓库 + pom）
+  //
+  // 它防的是「pom bump 了、CHANGELOG 段没写」——发布时 CI 抓不到正文，
+  // Release 页变成占位符，而本地所有测试都是绿的。
+  //
+  // opts.skipPom 让调用方关掉这条。为什么需要：
+  // 本机项目的开发顺序常是「先 bump pom → 再写 CHANGELOG 段」（PerfScope 的 CLAUDE.md
+  // 规则 2 就是这么写的），中间那个状态下 [15] 必然红。而每次提交都跑的门禁里报红，
+  // 会训练人无视它。所以：日常门禁传 --no-pom-check，发布链跑完整判定。
+  //
+  // 自检时用 opts.pomVersion 注入版本号，不必依赖真实 pom.xml。
+  if (isChangelog && !opts.skipPom) {
+    const pv = typeof opts.pomVersion === 'string' ? opts.pomVersion
+      : (opts.repoRoot != null ? readPomVersion(opts.repoRoot) : null);
+    if (pv && !sections.some((s) => sectionVersion(s.raw, kind)?.version === pv)) {
+      add('15', `pom 版本是 ${pv}，但文件里没有 ## [${pv}] 段`, []);
+    }
+  }
+
+  return { findings, sections };
+}
+
+// ---------------------------------------------------------------------------
+// 输出
+// ---------------------------------------------------------------------------
+
+function report(file, kind, result) {
+  const { findings, sections } = result;
+  console.log(`\n== ${path.basename(file)}（${kind}，${sections.length} 个 ## 段）==`);
+  if (!findings.length) {
+    console.log('  PASS');
+    return true;
+  }
+  // 按 rule + msg 聚合：同一类问题一行，最多列 5 个行号
+  const grouped = new Map();
+  for (const f of findings) {
+    const key = `${f.rule}|${f.msg}`;
+    if (!grouped.has(key)) grouped.set(key, { rule: f.rule, msg: f.msg, lines: [], total: 0, aggregated: false });
+    const g = grouped.get(key);
+    const n = f.total ?? f.lines.length;
+    // 只有真正覆盖了多个位置时才显示「共 N 处」，否则只是单条
+    if (n > 1) g.aggregated = true;
+    g.total += n;
+    for (const l of f.lines) if (g.lines.length < 5 && !g.lines.includes(l)) g.lines.push(l);
+  }
+  for (const g of [...grouped.values()].sort((a, b) => Number(a.rule) - Number(b.rule))) {
+    const where = g.lines.length ? `L${g.lines.join(',')}` : '';
+    const more = g.aggregated && g.total > g.lines.length ? `（共 ${g.total} 处）` : '';
+    console.log(`  [${g.rule}] ${where ? where + ' ' : ''}${g.msg}${more}`);
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
 // 自检
 // ---------------------------------------------------------------------------
-//
-// 期望值全部写死成字面量。本项目踩过的坑：期望值从被检验对象推导，
-// 会让「把判定表改坏」这种变异照样全绿。
+
+const GOOD_CHANGELOG = `# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- 一条未发布修复。
+
+## [1.4.6] — 告警误报 — 2026-11-28
+
+> 两个修复。
+
+### Fixed
+
+- **关掉模块后指标端点不再输出 0。**
+- **趋势缺口判据改读配置值。**
+
+### Added
+
+- **Prometheus 指标端点。**
+
+### Upgrade notes
+
+- 直接替换 jar，无需改配置。
+
+## [1.4.5] — 2026-11-22
+
+### Fixed
+
+- **启动不再卡住三秒。**
+
+### Upgrade notes
+
+- 直接替换 jar。
+`;
+
+const GOOD_RELEASE = `## 0.1.6-SNAPSHOT-fix26
+
+> 当前最新构建。
+
+### Fixed
+
+- **对话框不再空白。**
+
+### Upgrade notes
+
+- 直接覆盖安装。
+`;
 
 function runSelftest() {
-  const cases = [];
-  const base = () => [
-    '## [Unreleased]',
-    '',
-    '### Fixed',
-    '',
-    '- **某问题修好了。** 影响：全部。验证：`/perfscope status`。',
-    '',
-    '## [1.4.4] — 补丁版 — 2026-11-15',
-    '',
-    '### Fixed',
-    '',
-    '- **某问题修好了。** 影响：全部。验证：`/perfscope status`。',
-    '',
-    '### Upgrade notes',
-    '',
-    '- 直接替换 jar。',
-    '',
-  ].join('\n');
-
-  const expect = (name, text, wantRules, wantWarnRules = [], opts = {}) => {
-    // 自检一律关掉依赖文件系统的检查（C9 的死链存在性、C11 的 pom 读取）。
-    // C9 在自检模式下仍有判据（凡是 docs/xx/yy.md 形态一律报），只是不做存在性判断；
-    // C11 用注入的 pomVersion 测，它读的是合成值而不是真实 pom.xml。
-    const { problems, warnings } = checkChangelog(text, { fs: false, ...opts });
-    const got = [...new Set(problems.map((p) => p.rule))].sort();
-    const gotW = [...new Set(warnings.map((w) => w.rule))].sort();
-    const want = [...new Set(wantRules)].sort();
-    const wantW = [...new Set(wantWarnRules)].sort();
-    const ok = JSON.stringify(got) === JSON.stringify(want)
-      && JSON.stringify(gotW) === JSON.stringify(wantW);
-    cases.push({ name, ok, want, got, wantW, gotW });
+  let pass = 0;
+  let fail = 0;
+  const t = (name, fn) => {
+    try {
+      fn();
+      pass++;
+      console.log(`  ok   ${name}`);
+    } catch (e) {
+      fail++;
+      console.log(`  FAIL ${name}\n       ${e.message}`);
+    }
+  };
+  const eq = (a, b, msg) => {
+    if (a !== b) throw new Error(`${msg}: 期望 ${b}，实际 ${a}`);
   };
 
-  // 0. 基线零违规
-  expect('基线合规', base(), []);
+  console.log('自检：');
 
-  // C1 版本号唯一性
-  expect('版本号重复两次', base() + '\n## [1.4.4] — 又一段 — 2026-11-16\n\n### Fixed\n\n- x。\n',
-    ['C1-DUPLICATE-VERSION']);
+  t('合规 CHANGELOG 零违规', () => {
+    const r = check(GOOD_CHANGELOG, 'changelog');
+    eq(r.findings.length, 0, `违规数 ${JSON.stringify(r.findings.map((f) => f.msg))}`);
+  });
 
-  // C2 裸 H2
-  expect('裸 ## 标题', base() + '\n## 1.3.0 流水账索引\n\n内容。\n', ['C2-BARE-H2']);
+  t('合规 RELEASES 零违规', () => {
+    const r = check(GOOD_RELEASE, 'release');
+    eq(r.findings.length, 0, `违规数 ${JSON.stringify(r.findings.map((f) => f.msg))}`);
+  });
 
-  // C3 标题形态
-  expect('Unreleased 带主题', base().replace('## [Unreleased]', '## [Unreleased] — 2026-11-24 — 主题'),
-    ['C3-UNRELEASED-HAS-SUFFIX']);
-  expect('版本号带 v 前缀', base().replace('## [1.4.4]', '## [v1.4.4]'),
-    ['C3-V-PREFIX']);
-  expect('已发布版无日期', base().replace('## [1.4.4] — 补丁版 — 2026-11-15', '## [1.4.4] — 补丁版'),
-    ['C3-NO-ISO-DATE']);
-  // 日期必须在最后一段（§2.1 形态 `## [版本号] — 主题 — YYYY-MM-DD`）。
+  t('CRLF 不误报', () => {
+    const r = check(GOOD_CHANGELOG.replace(/\n/g, '\r\n'), 'changelog');
+    eq(r.findings.length, 0, `违规数 ${r.findings.length}`);
+  });
+
+  t('[YANKED] 是合法写法（规范 §2.1）', () => {
+    const doc = `## [1.0.0] — 2026-06-07 [YANKED]\n\n### Fixed\n\n- 一条。\n\n### Upgrade notes\n\n- 直接替换 jar。\n`;
+    const r = check(doc, 'changelog');
+    eq(r.findings.length, 0, `违规数 ${JSON.stringify(r.findings.map((f) => f.msg))}`);
+  });
+
+  t('重复版本号被抓到', () => {
+    const doc = `## [1.0.0] — 2026-06-07\n\n### Fixed\n\n- a。\n\n## [1.0.0] — 2026-06-07\n\n### Fixed\n\n- b。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '1')) throw new Error('没报重复版本号');
+  });
+
+  t('不带方括号的 ## 被抓到', () => {
+    const doc = `## [1.0.0] — 2026-06-07\n\n### Fixed\n\n- a。\n\n## 索引\n\n- b。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '5')) throw new Error('没报裸 ##');
+  });
+
+  t('日期区间被抓到', () => {
+    const doc = `## [1.0.0] — 2026-06-07 ～ 06-09\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '3')) throw new Error('没报区间');
+  });
+
+  t('自创分类被抓到', () => {
+    const doc = `## [1.0.0] — 2026-06-07\n\n### Notes\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '7')) throw new Error('没报自创分类');
+  });
+
+  t('分类带主题被抓到', () => {
+    const doc = `## [1.0.0] — 2026-06-07\n\n### Added — 跨服摘要\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '7')) throw new Error('没报分类带主题');
+  });
+
+  t('同段重复分类被抓到', () => {
+    const doc = `## [1.0.0] — 2026-06-07\n\n### Fixed\n\n- a。\n\n### Fixed\n\n- b。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '8')) throw new Error('没报同段重复');
+  });
+
+  t('空段被抓到', () => {
+    const doc = `## [1.0.0] — 2026-06-07\n\n## [1.0.1] — 2026-06-08\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '9')) throw new Error('没报空段');
+  });
+
+  t('RELEASES 不要求 Unreleased', () => {
+    const r = check(GOOD_RELEASE, 'release');
+    if (r.findings.some((f) => f.rule === '6')) throw new Error('RELEASES 不该要求 Unreleased');
+  });
+
+  t('RELEASES 里 Issues 不在白名单', () => {
+    const doc = `## 0.1.6-fix1 — 2026-11-22\n\n### Issues\n\n- a。\n`;
+    const r = check(doc, 'release');
+    if (!r.findings.some((f) => f.rule === '7')) throw new Error('RELEASES 的 Issues 应不合规');
+  });
+
+  t('CHANGELOG 里 Issues 合法', () => {
+    const doc = `## [1.0.0] — 2026-06-07\n\n### Issues\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (r.findings.some((f) => f.rule === '7')) throw new Error('CHANGELOG 的 Issues 应合规');
+  });
+
+  t('代码块里的 ## 不算段', () => {
+    const doc = `## [1.0.0] — 2026-06-07\n\n### Fixed\n\n\`\`\`markdown\n## 这不是标题\n\`\`\`\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (r.findings.some((f) => f.rule === '5')) throw new Error('代码块内的 ## 被当成标题');
+  });
+
+  t('SNAPSHOT-fixN 版本号能解析', () => {
+    const doc = `## [1.4.5-SNAPSHOT-fix4] — 2026-11-22\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    eq(r.findings.length, 0, `违规数 ${JSON.stringify(r.findings.map((f) => f.msg))}`);
+  });
+
+  t('内部编号在标题里被抓到', () => {
+    const doc = `## [1.3.0] — 2026-11-10 — Wave 11「审计」\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '4')) throw new Error('没报内部编号');
+  });
+
+  // ---- [13] 死链 ----
   //
-  // 第一版只查「有没有 ISO 日期」不查位置，于是 `版本 — 日期 — 主题` 被判 PASS。
-  // 12 份合并稿里 11 份都是这个错，门禁一个都没拦住——判据存在却抓不到实际错法，
-  // 比没有判据更危险。这条用例就是把它钉死。
-  expect('日期不在最后', base().replace('## [1.4.4] — 补丁版 — 2026-11-15',
-    '## [1.4.4] — 2026-11-15 — 补丁版'), ['C3-DATE-NOT-LAST']);
-  // 反向：省略主题时 `## [1.4.4] — 2026-11-15` 合规（日期仍是最后一段）
-  expect('省略主题合规', base().replace('## [1.4.4] — 补丁版 — 2026-11-15', '## [1.4.4] — 2026-11-15'), []);
-  // 日期写成区间时，`last` 是 `10-17` 而不是 ISO 单日，所以两条判据都会报。
-  // 不是重复：C3-DATE-RANGE 说"这不是单日"，C3-DATE-NOT-LAST 说"日期位置也不对"，
-  // 修法同一个（改成 `主题 — YYYY-MM-DD`），但报两处能让作者知道要同时改两件事。
-  expect('日期写成区间', base().replace('2026-11-15', '2026-10-16 ～ 10-17'),
-    ['C3-DATE-RANGE', 'C3-DATE-NOT-LAST']);
-  expect('标题含 Wave', base().replace('## [1.4.4] — 补丁版', '## [1.4.4] — Wave 5'),
-    ['C3-INTERNAL-NUMBER-IN-TITLE']);
-  expect('标题含 round', base().replace('## [1.4.4] — 补丁版', '## [1.4.4] — round2 收尾'),
-    ['C3-INTERNAL-NUMBER-IN-TITLE']);
+  // 判据本身的自检：自检模式没有仓库根，所以凡是 docs/xx/yy.md 形态一律报。
+  // 这样即使将来 [13] 的存在性判断写反（比如把 `existsSync` 的结果反过来用），
+  // 下面第一条仍会红——它测的是「这个形态会被看见」，不是「这个文件不存在」。
+  t('[13] docs/ 路径被报出', () => {
+    const doc = `## [1.4.6] — 2026-11-28\n\n详见 \`docs/01-reviews/x.md\`。\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '13')) throw new Error('没报死链');
+  });
+  t('[13] 没有 docs/ 路径时不报', () => {
+    const doc = `## [1.4.6] — 2026-11-28\n\n详见 README.md。\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (r.findings.some((f) => f.rule === '13')) throw new Error('误报');
+  });
 
-  // C4 Unreleased 唯一性
+  // ---- [14] 版本号形态 ----
   //
-  // 两个 Unreleased 必然也触发 C1（重复版本号）——两者是同一个根因的两个视角，
-  // 期望值里都要写。不是重复报错：C1 说"CI 会截断"，C4 说"Unreleased 只能有一个"，
-  // 修法不同（C1 要求合并，C4 要求它唯一且置顶）。
-  expect('两个 Unreleased', '## [Unreleased]\n\n### Fixed\n\n- a。\n\n' + base(),
-    ['C1-DUPLICATE-VERSION', 'C4-MULTIPLE-UNRELEASED']);
-  expect('Unreleased 不在最上', '## [1.4.4] — 2026-11-15\n\n### Fixed\n\n- a。\n\n## [Unreleased]\n\n### Fixed\n\n- b。\n',
-    ['C4-UNRELEASED-NOT-FIRST']);
+  // 反向用例必须成对：只测「错法被抓」会漏掉「判据过严把合法写法也抓了」。
+  t('[14] 少写一段被抓', () => {
+    const doc = `## [1.4] — 2026-11-28\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '14')) throw new Error('没报非法版本号');
+  });
+  t('[14] 写成日期被抓', () => {
+    const doc = `## [2026-11-28]\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '14')) throw new Error('没报非法版本号');
+  });
+  t('[14] 区间写法被抓（不能当成「带后缀」）', () => {
+    const doc = `## [1.4.4-1.4.5] — 2026-11-28\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '14')) throw new Error('区间被当成合法后缀放行');
+  });
+  t('[14] SNAPSHOT-fixN 合法不误报', () => {
+    const doc = `## [1.4.5-SNAPSHOT-fix4] — 2026-11-22\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (r.findings.some((f) => f.rule === '14')) throw new Error('误报合法版本号');
+  });
 
-  // C5 H3 白名单
-  expect('中文分类名', base().replace('### Fixed', '### 修复'), ['C5-H3-NOT-WHITELISTED']);
-  expect('分类后带主题', base().replace('### Fixed', '### Fixed — 某主题'),
-    ['C5-H3-NOT-WHITELISTED', 'C5-H3-HAS-TOPIC']);
+  // ---- [15] pom 版本有对应段 ----
+  t('[15] pom 版本没有对应段时被抓', () => {
+    const doc = `## [1.4.6] — 2026-11-28\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog', { pomVersion: '9.9.9' });
+    if (!r.findings.some((f) => f.rule === '15')) throw new Error('没报缺段');
+  });
+  t('[15] pom 版本有对应段时不报', () => {
+    const doc = `## [1.4.6] — 2026-11-28\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog', { pomVersion: '1.4.6' });
+    if (r.findings.some((f) => f.rule === '15')) throw new Error('误报');
+  });
+  t('[15] 子串不算命中（1.4 不能匹配 [1.4.6]）', () => {
+    const doc = `## [1.4.6] — 2026-11-28\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog', { pomVersion: '1.4' });
+    if (!r.findings.some((f) => f.rule === '15')) throw new Error('子串被当成命中，漏报');
+  });
 
-  // C6 同段重复分类
-  expect('同段两个 Fixed', base().replace('### Upgrade notes',
-    '### Fixed\n\n- 又一条。\n\n### Upgrade notes'), ['C6-DUPLICATE-H3-IN-SECTION']);
-
-  // C7 空段
-  //
-  // 空段同时会触发 C10（提取结果无正文）——空段在 CI 眼里就是"这个版本没有说明"。
-  expect('空段落', base() + '\n## [1.4.5] — 2026-11-20\n\n',
-    ['C7-EMPTY-SECTION', 'C10-EXTRACT-EMPTY']);
-
-  // C8 流程词密度（阈值 3，写 4 次即触发）
-  expect('流程词超阈值', base() + '\n变异存活 变异存活 变异存活 变异存活。\n',
-    ['C8-PROCESS-WORD-DENSITY']);
-  // 反向：恰好 3 次不触发
-  expect('流程词恰好阈值内', base() + '\n变异存活 变异存活 变异存活。\n', []);
-
-  // C9 死链
-  expect('仓库外死链', base() + '\n详见 `docs/01-reviews/x.md`。\n', ['C9-DEAD-DOCS-LINK']);
-
-  // C10 提取结果为空
-  expect('提取结果为空', '## [1.4.4] — 2026-11-15\n',
-    // 这一条同时触发 C7（空段）与 C10（提取无正文）
-    ['C7-EMPTY-SECTION', 'C10-EXTRACT-EMPTY']);
-
-  // 反向：合法主题 + [YANKED] 不该误报
-  expect('YANKED 合规', base() + '\n## [1.0.0] — 2026-06-07 [YANKED]\n\n### Fixed\n\n- x。\n', []);
-
-  // ---- C3-BAD-VERSION-FORM ----
-  //
-  // 这条规则此前**零自检覆盖**：把 VER_IN_BRACKETS 改成 /.*/ 或整条删掉，自检仍 22/22 全绿。
-  // 它挡住的是「方括号里不是合法的 主.次.修订」——比如少写一段、写成日期、写成范围。
-  // 为什么重要：CI 提取器按标题逐字匹配版本号，形态不合法的那一段永远提取不到，
-  // Release 正文静默变成占位符，而文件本身看起来完全正常。
-  expect('版本号少写一段', base().replace('## [1.4.4]', '## [1.4]'),
-    // 同时触发 C3-NO-ISO-DATE，因为替换后标题整体变了只剩 `## [1.4] — 补丁版 — 2026-11-15`
-    // 仍是带日期的，所以只有这一条。
-    ['C3-BAD-VERSION-FORM']);
-  expect('版本号写成日期', base().replace('## [1.4.4] — 补丁版 — 2026-11-15', '## [2026-11-15] — 补丁版 — 2026-11-15'),
-    ['C3-BAD-VERSION-FORM']);
-  expect('版本号带范围', base().replace('## [1.4.4]', '## [1.4.4-1.4.5]'),
-    ['C3-BAD-VERSION-FORM']);
-  // 反向：项目真实用过的两种形态都必须合法
-  expect('SNAPSHOT 版本号合法', base().replace('## [1.4.4]', '## [1.4.5-SNAPSHOT-fix4]'), []);
-
-  // ---- C11：pom 版本有对应段落 ----
-  //
-  // 同样此前零覆盖（fs:false 直接跳过）。现在注入 pomVersion 来测。
-  expect('pom 版本无对应段（warn）', base(), [], ['C11-POM-VERSION-NO-SECTION'],
-    { pomVersion: '9.9.9' });
-  expect('pom 版本有对应段（不 warn）', base(), [], [], { pomVersion: '1.4.4' });
-  // 必须是**整段版本号相等**，不能是子串命中。否则 pom 写 1.4 会匹配到 `## [1.4.4]`，
-  // 于是"版本号少写一段"这种真实错法被静默放过。
-  expect('pom 版本只是子串（仍 warn）', base(), [], ['C11-POM-VERSION-NO-SECTION'],
-    { pomVersion: '1.4' });
-
-  const failed = cases.filter((c) => !c.ok);
-  return { cases, failed };
+  console.log(`\n自检：${pass} 通过，${fail} 失败`);
+  return fail === 0;
 }
 
 // ---------------------------------------------------------------------------
-// 主流程
+// 入口
 // ---------------------------------------------------------------------------
 
 function main() {
   const argv = process.argv.slice(2);
-  const argOf = (flag, dflt) => {
-    const i = argv.indexOf(flag);
-    return i !== -1 && argv[i + 1] ? argv[i + 1] : dflt;
-  };
-  const has = (flag) => argv.includes(flag);
-  const AS_JSON = has('--json');
-  const STRICT = has('--strict');
 
-  if (has('--selftest')) {
-    const { cases, failed } = runSelftest();
-    if (!AS_JSON) {
-      console.log('CHANGELOG 门禁 —— 自检');
-      console.log('');
-      for (const c of cases) {
-        console.log(`  ${c.ok ? 'OK  ' : 'FAIL'} ${c.name}`);
-        if (!c.ok) {
-          console.log(`       期望 ${JSON.stringify(c.want)} / warn ${JSON.stringify(c.wantW)}`);
-          console.log(`       实际 ${JSON.stringify(c.got)} / warn ${JSON.stringify(c.gotW)}`);
-        }
-      }
-      console.log('');
-      console.log(`SELFTEST: ${failed.length === 0 ? 'PASS' : 'FAIL'} (${cases.length - failed.length}/${cases.length})`);
-    } else {
-      console.log(JSON.stringify({ selftest: { total: cases.length, failed: failed.length, cases } }, null, 2));
-    }
-    if (failed.length > 0) process.exit(2);
-    if (!has('--file')) return;
+  if (argv.includes('--selftest')) {
+    process.exit(runSelftest() ? 0 : 1);
   }
 
-  const file = argOf('--file', path.join(REPO, 'CHANGELOG.md'));
-  if (!fs.existsSync(file)) {
-    console.error(`MISSING INPUT: ${file}`);
+  const json = argv.includes('--json');
+  const repoIdx = argv.indexOf('--repo');
+  const repoRoot = repoIdx >= 0 && argv[repoIdx + 1] ? path.resolve(argv[repoIdx + 1]) : null;
+  if (repoIdx >= 0 && !repoRoot) {
+    console.error('FATAL: --repo 需要给一个路径');
     process.exit(2);
   }
-  const text = fs.readFileSync(file, 'utf8');
-  const { problems, warnings } = checkChangelog(text);
+  // 过滤掉 --repo 及其值，避免被当成 kind/file
+  const args = argv.filter((a, i) => !a.startsWith('--') && !(repoIdx >= 0 && i === repoIdx + 1));
+  const [kind, file] = args;
 
-  if (AS_JSON) {
-    console.log(JSON.stringify({ file, problems, warnings }, null, 2));
-  } else {
-    const h2Count = text.split('\n').filter((l) => l.startsWith('## ')).length;
-    const verSet = new Set();
-    for (const l of text.split('\n')) {
-      const m = /^## \[([^\]]+)\]/.exec(l);
-      if (m) verSet.add(m[1]);
-    }
-    console.log('CHANGELOG 门禁（判据来源：CHANGELOG写作规范.md）');
-    console.log(`  文件  : ${path.relative(process.cwd(), file)}`);
-    console.log(`  行数  : ${text.split('\n').length}`);
-    console.log(`  H2    : ${h2Count} 个标题，${verSet.size} 个不同版本号`);
-    console.log('');
-
-    if (problems.length > 0) {
-      const byRule = new Map();
-      for (const p of problems) {
-        if (!byRule.has(p.rule)) byRule.set(p.rule, []);
-        byRule.get(p.rule).push(p);
-      }
-      for (const [rule, ps] of byRule) {
-        console.log(`  ${rule} (${ps.length})`);
-        for (const p of ps.slice(0, 6)) {
-          console.log(`    :${p.line}  ${p.detail}`);
-        }
-        if (ps.length > 6) console.log(`    …还有 ${ps.length - 6} 条`);
-      }
-      console.log('');
-    }
-    if (warnings.length > 0) {
-      console.log(`  WARN (${warnings.length})`);
-      for (const w of warnings) console.log(`    ${w.rule}  ${w.detail}`);
-      console.log('');
-    }
-
-    const failed = problems.length > 0 || (STRICT && warnings.length > 0);
-    console.log(`CHANGELOG: ${failed ? 'FAIL' : 'PASS'} (${problems.length} violation, ${warnings.length} warning)`);
-    process.exit(failed ? 1 : 0);
+  if (!kind || !file) {
+    console.error('用法：node tools/check-docs.mjs <changelog|release> <文件> [--repo <仓库根>] [--no-pom-check] [--json]');
+    console.error('      node tools/check-docs.mjs --selftest');
+    process.exit(2);
   }
-  process.exit(problems.length > 0 || (STRICT && warnings.length > 0) ? 1 : 0);
+  if (kind !== 'changelog' && kind !== 'release') {
+    console.error(`未知类型：${kind}（只支持 changelog / release）`);
+    process.exit(2);
+  }
+  if (!fs.existsSync(file)) {
+    console.error(`FATAL: ${file} 不存在`);
+    process.exit(2);
+  }
+
+  const text = fs.readFileSync(file, 'utf8');
+  // --repo 传了 → [13] 真查文件存在性、[15] 读真实 pom；没传 → [13] 一律报、[15] 跳过。
+  // --no-pom-check → 关掉 [15]（日常门禁用：开发顺序是「先 bump pom 再写段」）。
+  const result = check(text, kind, { repoRoot, skipPom: argv.includes('--no-pom-check') });
+
+  if (json) {
+    console.log(JSON.stringify({ file, kind, findings: result.findings }, null, 2));
+    process.exit(result.findings.length ? 1 : 0);
+  }
+
+  const ok = report(file, kind, result);
+  console.log(ok ? '\n== CHECK: PASS ==' : '\n== CHECK: FAIL ==');
+  process.exit(ok ? 0 : 1);
 }
 
 main();
