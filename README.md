@@ -62,8 +62,8 @@
   - 三个新增指标一律区分「**本窗口未采集**」（旧 CSV、模块被禁用、平台不支持）与「确实健康」：没采集的维度写"未采集"而**不写 0**，避免把盲区读成健康。窗口内跨过 JVM 重启时，GC 增量按相邻样本分别累计并在行内标注重启次数，不会算出负数。
 - **历史摘要**（v1.2 新增） —— `/perfscope history` 查看近 24 小时概况：覆盖时长、最低 TPS 与发生时刻、峰值实体、峰值内存，回答"什么时候开始变差的"
 - **热点区块定位**（v1.2 新增） —— `/perfscope hotspot` 列出全服实体密度 Top3 区块与坐标（含主导类型占比），把"实体多"下钻到"去哪个坐标看看"；坐标可点击复制
-- **Prometheus 指标端点**（v1.4 新增） —— 零第三方依赖的 `/metrics` 文本端点，把指标接进已有的监控栈（Prometheus 抓取 → Grafana 看板）。除 TPS/MSPT/内存/实体/区块外，还导出本插件独有的可信度信号（快照年龄、采集降级、模块可用性、逐告警状态），用于区分"服务端死了"与"指标冻住了"。默认只听 `127.0.0.1:8940`。见下方「接入 Prometheus / Grafana」
-- **群组服一屏看全网**（v1.4.5 新增，需另装代理侧插件） —— 各后端把一份极小摘要推给 Velocity 代理，由独立的 [`PerfScope-Velocity`](https://github.com/sqkl520/Minecraft-server-plugin-PerfScope-Velocity) 用 `/pscope network` 显示全部后端的 TPS / MSPT / 在线数，并区分「正常 / 数据过期 / 采集已停 / 时钟异常 / 无数据」五种状态（代理侧会从包里的 `sentAt` 学习各后端的时钟偏移，因此跨机时钟不同步不会再让面板双向失真）。默认关闭，见下方「跨服摘要（群组服）」
+- **Prometheus 指标端点**（v1.4 新增） —— 零第三方依赖的 `/metrics` 文本端点，把指标接进已有的监控栈（Prometheus 抓取 → Grafana 看板）。除 TPS/MSPT/内存/实体/区块外，还导出本插件独有的可信度信号（快照年龄、采集降级、模块可用性、逐告警状态），用于区分"服务端死了"与"指标冻住了"。默认只听 `127.0.0.1:8940`。见[接入 Prometheus / Grafana](#接入-prometheus--grafana)
+- **群组服一屏看全网**（v1.4.5 新增，需另装代理侧插件） —— 各后端把一份极小摘要推给 Velocity 代理，由独立的 [`PerfScope-Velocity`](https://github.com/sqkl520/Minecraft-server-plugin-PerfScope-Velocity) 用 `/pscope network` 显示全部后端的 TPS / MSPT / 在线数，并区分「正常 / 数据过期 / 采集已停 / 时钟异常 / 无数据」五种状态（代理侧会从包里的 `sentAt` 学习各后端的时钟偏移，因此跨机时钟不同步不会再让面板双向失真）。默认关闭，见[跨服摘要（群组服）](#跨服摘要群组服)
 - **彩色 UI 面板** —— 使用 Paper Adventure API 渲染，关键指标按 `config.yml` 告警阈值分级着色（绿/黄/红）；阈值来源与告警**同配置、同判定入口**，改配置 reload 后颜色立即跟随。比较符也**只有一处定义**：TPS / MSPT / 实体 / 区块 / CPU 用严格比较（读数恰好等于阈值时**不变色**，越过才变色），内存与玩家占比用闭区间（达到阈值即变色）。因此"颜色变了"永远等于"告警已经触发"，不存在两边相差一档的情况
 
 ## 🎯 目标平台与兼容性
@@ -123,7 +123,7 @@ PerfScope 自 v1.1 起专注 **Paper 系**服务端，深度依赖 Paper 原生 
 | `/perfscope monitor` | 切换 ActionBar 实时监测（采集停摆时改为提示"已 N 无数据"而不是继续显示旧数值） |
 | `/perfscope status` | 插件自身状态（采集是否存活/模块三态/历史/告警/**采集耗时分布**/**可选出口**）。最近的采集异常只显示脱敏摘要（异常类型 + 首句，绝对路径替换为 `<path>`），完整原文在控制台日志。末尾的「可选出口」段给出 Prometheus / 跨服摘要 / bStats 三个出口各自的当前状态（未启用 / 已启动 / 启动失败 + 原因），失败时附处理建议 |
 | `/perfscope alerts [N]` | 告警历史（最近 N 条，默认 20，上限 500）。每条给出时刻、事件类型（`open` / `upgrade` / `downgrade` / `resolve` / `refire` / `restore` / `suspend` / `resolved_by_disable`）、告警键与描述，末行汇总条数 / 当前活跃 / 挂起 |
-| `/perfscope webhook [status\|test]` | Webhook 自检（v1.4，需 `perfscope.admin` 或 `perfscope.reload`）。`status` 展示通道类型、是否加签、最近一次投递结果、被限流丢弃的条数；`test` 真发一条探测消息并回报平台判定结果。见下方「Webhook 自检」 |
+| `/perfscope webhook [status\|test]` | Webhook 自检（v1.4，需 `perfscope.admin` 或 `perfscope.reload`）。`status` 展示通道类型、是否加签、最近一次投递结果、被限流丢弃的条数；`test` 真发一条探测消息并回报平台判定结果。见[Webhook 自检](#webhook-自检v14) |
 | `/perfscope reload` | 重载配置文件 |
 | `/perfscope help` | 查看命令帮助 |
 
@@ -209,7 +209,7 @@ GC: 42 次 / 5.23 秒
   - **你已有的配置不会被改写**：该键从你的 `config.yml` 读取，只在**缺键**时取默认值，不与随包默认合并。升级前写过 `enabled: true` 的服继续告警。
   - **可能受影响的情况**：删过 `config.yml` 让它重新生成的服；新装后直接沿用默认值的服。
   - **怎么确认**：启动日志出现 `[PerfScope] Alerts are OFF by default...`，或 `/perfscope status` 的推送行显示未启用。
-  - 开启步骤见下方「告警默认关闭」小节。
+  - 开启步骤见[告警默认关闭](#告警默认关闭v14-起)一节。
 - **随包默认阈值同步重标定**（只影响默认值与新生成的配置，不改你文件里的值）：`entities` `2000/3000` → `20000/30000`；`chunks` `1500/2500` → `10000/15000`；`worlds` 三个示例世界改为 `12000/18000`、`5000/7500`、`3000/4500`（同时补上此前缺失的 `total_critical_threshold`，缺这一行时该世界的 critical 会静默回退成全服阈值）。旧默认按小服假设，正常规模的服开服几秒即报 critical。
 - **历史 CSV 从 7 列扩到 12 列**（追加 MSPT 尖峰 / 进程 CPU / 系统 CPU / GC 次数 / GC 耗时）。读取端按列名映射，旧文件缺的列显示"未采集"而不是 0，升级当天的旧数据照常可读。
 - **诊断结论有 4 处口径变更**（同一份数据得出的结论变了）：缺采窗口下的内存泄漏判定由 CLEAN/HIT 改为 SKIP；热点区块严重线改为跟随你配置的命中线；MSPT 严重度取「尖峰」与「均值」的并集；阈值非法的服由"永久 critical"改为"跳过并说明原因"。
@@ -226,7 +226,7 @@ general:
   verbose_startup: true     # 启动时打印详细信息
   debug: false
   language: en              # 界面语言: en（默认）/ zh；改后 /perfscope reload 生效
-  bstats-enabled: true      # bStats 匿名统计，详见上方「数据披露」
+  bstats-enabled: true      # bStats 匿名统计，详见 quick-start 里的「数据披露」说明
 
 tps:
   enabled: true
@@ -271,7 +271,7 @@ report:
   retention_days: 7         # 报告保留天数
 
 alerts:
-  enabled: false            # 总开关。v1.4 起默认 false（告警是选择加入，见下方「告警默认关闭」）
+  enabled: false            # 总开关。v1.4 起默认 false（告警是选择加入，见[告警默认关闭](#告警默认关闭v14-起)）
   console: true             # 控制台推送
   in-game: true             # 游戏内推送 (在线且持有 perfscope.alert 权限的玩家)
   cooldown-seconds: 300     # 同一告警的冷却秒数 (0 = 无冷却，仍受采集周期节流)
@@ -447,7 +447,7 @@ general:
 | GC | GC 次数/耗时/各收集器详情 | 垃圾回收统计 |
 | Tile Entity | 总数/按世界分布 | 方块实体负载 |
 | 服务器 | uptime/线程数/插件数/世界数/JVM | 服务器基本信息 |
-| Prometheus | `/metrics` 文本端点（v1.4） | 快照年龄/采集降级/模块可用性/逐告警状态，见下方「接入 Prometheus / Grafana」 |
+| Prometheus | `/metrics` 文本端点（v1.4） | 快照年龄/采集降级/模块可用性/逐告警状态，见[接入 Prometheus / Grafana](#接入-prometheus--grafana) |
 
 > 注：**红石活动**与**网络吞吐量**监测已于 v1.1 下线（红石为空实现、网络为硬编码假数据），相关指标与功能不再提供；`/perfscope redstone` 子命令保留入口但仅返回下线提示。
 
@@ -474,7 +474,7 @@ scrape_configs:
 | `perfscope_collector_degraded` | 采集是否已过期（0/1） |
 | `perfscope_module_available{module}` | 11 个采集模块各自是否可用——曲线断了先看这里 |
 | `perfscope_alerts_active` / `perfscope_alerts_suspended` | 告警状态机的当前状态 |
-| `perfscope_alert{key,module}` | 逐告警状态：`0` = 健康、`1` = warning、`2` = critical。详见下方 |
+| `perfscope_alert{key,module}` | 逐告警状态：`0` = 健康、`1` = warning、`2` = critical。详见下一节 |
 | `perfscope_tps{period}` / `perfscope_tick_duration_seconds{stat,source}` | 注意单位：tick 时长是**秒**，Grafana 里乘 1000 显示为 MSPT。`source="measured"` 是真实测量；`source="tps_fallback"` 是**估算**（由 `1000/TPS` 反推的墙钟 tick 间隔，含服务器 sleep，不是 tick 的计算耗时），只在服务端没有真实 MSPT API 时出现 |
 
 #### `perfscope_alert` 的三条反直觉设计
@@ -613,7 +613,7 @@ Targets 页面看该 target 的 scrape error 才能定位。
 - **Folia 上** `perfscope_build_info` 带 `tps_scope="global_region"`，因为那里的 TPS 只是
   global region 的局部值，不是全服。
 - 端点默认只听回环。改成 `0.0.0.0` 时启动会打 WARNING：玩家数、世界名、插件数量都在里面，
-  公网可达前请先设 `auth-token`。具体抓取方式见上方「容器 / 面板服」小节。
+  公网可达前请先设 `auth-token`。具体抓取方式见[容器 / 面板服](#容器--面板服先把-bind-改掉)一节。
 
 ## ⚡ 性能与开销（自测，非保证）
 

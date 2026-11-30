@@ -25,6 +25,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 // ---------------------------------------------------------------------------
@@ -64,17 +65,49 @@ const INTERNAL_TERMS = [
  * 这一条是 [14] 逼出来的：放宽成 `[A-Za-z0-9.-]+` 会把区间写法 `1.4.4-1.4.5`
  * 当成「版本 1.4.4 带后缀 -1.4.5」而放行——区间不是版本号，而且这类标题的
  * 提取结果会静默变成占位符。加一个字母开头的要求即可排除，不影响任何真实版本号。
+ *
+ * ⚠️ **这个正则只用于判罚（[14]），不能用于「这行是不是版本段」**。
+ * 曾经它两处共用，后果是：一个形态不合法的标题（`1.0.0+build.5`、`1.4`、区间）
+ * 被 sectionVersion 判成「不是版本段」→ 整段被 parseSections 丢弃 →
+ * 该段里全部 10 条判据（死链、内部词、空段、分类白名单……）**一条都不跑**，
+ * 输出却是 PASS，且「N 个 ## 段」的计数照样把它算进去，看不出被跳过。
+ * 实测：`## 1.0.0+build.5 — Wave 11 编排者 2026-11-28 ～ 2026-11-29` 在 release
+ * 模式下只报出 [10]，[3] 日期区间与 [4] 内部编号双双静默消失。
+ * 分离之后：宽松的 SEGMENT_VERSION_RE 负责「认出来」，严格的 VERSION_RE 负责「判罚」。
  */
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z][A-Za-z0-9.-]*)?$/;
 
 /**
- * [13] 仓库内死链：`docs/<名>/<文件>.md` 形态，且仓库里没有这个路径。
+ * 「这一行看起来像不像一个版本段」——故意宽松。
+ *
+ * 判据只有两条：以数字开头、至少含一个点。够把 `1.4.5-SNAPSHOT-fix4`、
+ * `1.0.0+build.5`、`1.4`、`1.4.4-1.4.5`、`1.2.3-1` 全部认成版本段，
+ * 于是它们各自进入 [14] 去被判罚，而不是整段消失。
+ *
+ * 为什么不再宽松一点（比如「非空即可」）：RELEASES 的标题是 `## 加粗大标题` 这种
+ * 合法的非版本段，放宽到非空会把它们全部当成版本段，反而制造新误报。
+ */
+const SEGMENT_VERSION_RE = /^\d[^\s]*\./;
+
+/**
+ * 仓库内死链：`docs/<...>/<文件>.md` 形态，且仓库里没有这个路径。
  *
  * 规范 §5.2 把「内部文档路径」列为「一律移出」的第 6 类，§8.1 的自检清单
  * 也写着「没有一处 `docs/...` 路径引用（仓库里不存在）」。
  * 死链在 GitHub 上点开是 404，而克隆下来的仓库里根本没这个目录。
+ *
+ * 两条实测出来的边界，都是第一版踩的：
+ *
+ * 1. **路径可以是任意层深**。第一版写死 `docs/<一层>/<文件>.md`，于是
+ *    `docs/06-tasks/research/v140-01-cpu-async-blocking.md` 这类三层路径
+ *    一条都匹配不到。拿本仓库历史 CHANGELOG 回放：28 处 docs 引用里漏 5 处（17.9%）。
+ *
+ * 2. **前面不能只认 ASCII 空白**。第一版用 `(?:^|[\s`(])`，于是中文文档里最常见的
+ *    「详见docs/a/b.md。」「（docs/a/b.md）」「「docs/a/b.md」」全部漏掉——
+ *    中文标点不在 `\s` 里。改用「前面不是路径字符」这个反向条件，
+ *    对任何语言、任何标点都成立。
  */
-const DOCS_PATH_RE = /(?:^|[\s`(])(docs\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.md)/g;
+const DOCS_PATH_RE = /(?:^|[^A-Za-z0-9_./-])(docs\/[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.md)/g;
 
 const H2_RE = /^## (.*)$/;
 const H3_RE = /^### (.*)$/;
@@ -94,12 +127,16 @@ const strip = (s) => s.replace(/\r$/, '');
 function parseSections(text) {
   const lines = text.split('\n').map(strip);
   const sections = [];
+  const preamble = [];
   let cur = null;
   let inFence = false;
 
   lines.forEach((line, i) => {
     if (/^\s*```/.test(line)) inFence = !inFence;
 
+    // 前言（第一个 `##` 之前的内容）也要留下。
+    // 之前直接丢弃，于是「前言里链了 docs/aa/bb.md」这类死链永远查不到——
+    // 而前言是 README 式导读最常放链接的地方。
     const h2 = !inFence && H2_RE.exec(line);
     if (h2) {
       cur = { lineNo: i + 1, title: h2[1].trim(), raw: line, h3: [], body: [] };
@@ -108,11 +145,17 @@ function parseSections(text) {
     }
     if (cur) {
       const h3 = !inFence && H3_RE.exec(line);
+      // 每行都记自己的**真实行号**与是否在代码块里。
+      // 旧实现只存字符串，靠 `s.lineNo + idx` 反推行号——而 `###` 行进的是 h3
+      // 不是 body，于是 idx 与真实偏移差一个「段内 ### 个数」。实测 3 个 ###
+      // 时报 L10、真实 L13。行号错位的门禁比没有门禁更糟：人会照着去改错地方。
       if (h3) cur.h3.push({ lineNo: i + 1, name: h3[1].trim() });
-      else cur.body.push(line);
+      else cur.body.push({ text: line, lineNo: i + 1, fence: inFence });
+    } else {
+      preamble.push({ text: line, lineNo: i + 1, fence: inFence });
     }
   });
-  return sections;
+  return { sections, preamble };
 }
 
 /**
@@ -129,10 +172,14 @@ function sectionVersion(raw, kind) {
     const v = bracketVersion(raw);
     return v === null ? null : { version: v, rest: raw };
   }
-  // RELEASES：`## ` 后第一个空白分出的词必须是版本号
+  // RELEASES：`## ` 后第一个空白分出的词必须是**像**版本号的东西。
+  //
+  // 用 SEGMENT_VERSION_RE（宽松）而不是 VERSION_RE（严格）：这条只回答
+  // 「要不要把它当成版本段继续检查」。形态对不对由 [14] 判罚。
+  // 用严格版会让不合法形态的段整段消失，连带关掉该段的全部判据。
   const body = raw.replace(/^## /, '').trim();
   const first = body.split(/[\s—]/)[0];
-  if (!VERSION_RE.test(first)) return null;
+  if (!SEGMENT_VERSION_RE.test(first)) return null;
   return { version: first, rest: body };
 }
 function bracketVersion(raw) {
@@ -179,7 +226,7 @@ function check(text, kind, opts = {}) {
     const all = lines || [];
     findings.push({ rule, msg, lines: all.slice(0, 5), total: all.length });
   };
-  const sections = parseSections(text);
+  const { sections, preamble } = parseSections(text);
   const isChangelog = kind === 'changelog';
 
   const allowedH3 = new Set([...ORDERED, UPGRADE, ...(isChangelog ? [ISSUES] : [])]);
@@ -295,7 +342,7 @@ function check(text, kind, opts = {}) {
   for (const s of sections) {
     const v = sectionVersion(s.raw, kind)?.version;
     if (v === null || v === undefined || v === 'Unreleased') continue;
-    const meaningful = s.body.filter((l) => l.trim() && !/^---[ \t]*$/.test(l));
+    const meaningful = s.body.filter((l) => l.text.trim() && !/^---[ \t]*$/.test(l.text));
     if (meaningful.length === 0) add('9', '版本段是空的', [s.lineNo]);
   }
 
@@ -363,43 +410,65 @@ function check(text, kind, opts = {}) {
   for (const s of sections) {
     const v = sectionVersion(s.raw, kind)?.version;
     if (v === null || v === undefined || v === 'Unreleased') continue;
-    const meaningful = s.body.filter((l) => l.trim() && !/^---[ \t]*$/.test(l));
+    const meaningful = s.body.filter((l) => l.text.trim() && !/^---[ \t]*$/.test(l.text));
     if (meaningful.length === 0) add('12', `版本 [${v}] 提取不到正文`, [s.lineNo]);
   }
 
   // [13] 仓库内死链（规范 §5.2 第 6 类 / §8.1）
   //
   // 只有拿到 --repo 才能判「仓库里有没有这个路径」；自检模式没有仓库，
-  // 凡是 docs/xx/yy.md 形态一律报，用作判据本身的自检。
+  // 凡是 docs/.../*.md 形态一律报，用作判据本身的自检。
+  //
+  // 三处第一版漏掉、这里补上的：
+  //   · 代码块里的路径不算（那是示例，不是指向）——`parseSections` 一直算着
+  //     `inFence`，只是此前只用来挡 `##`/`###`，没用来挡路径扫描。
+  //   · 前言（第一个 `##` 之前）也要扫——导读最常放链接的地方。
+  //   · 用每行自己的真实行号，不靠 `s.lineNo + idx` 反推（那个偏移是错的）。
   {
     const fsCheck = opts.repoRoot != null;
     const root = opts.repoRoot;
-    for (const s of sections) {
-      const all = [s.raw, ...s.body];
-      all.forEach((line, idx) => {
-        for (const m of line.matchAll(DOCS_PATH_RE)) {
+    const scan = (entries) => {
+      for (const e of entries) {
+        if (e.fence) continue;
+        for (const m of e.text.matchAll(DOCS_PATH_RE)) {
           const rel = m[1];
           if (fsCheck && fs.existsSync(path.join(root, rel))) continue;
-          add('13', `指向仓库内不存在的路径 ${rel}（GitHub 上点开是 404）`, [s.lineNo + idx]);
+          add('13', `指向仓库内不存在的路径 ${rel}（GitHub 上点开是 404）`, [e.lineNo]);
         }
-      });
+      }
+    };
+    scan(preamble);
+    for (const s of sections) {
+      scan([{ text: s.raw, lineNo: s.lineNo, fence: false }]);
+      scan(s.body);
+      // `###` 行本身也可能带路径（`### Fixed docs/a/b.md`）
+      for (const h of s.h3) scan([{ text: `### ${h.name}`, lineNo: h.lineNo, fence: false }]);
     }
   }
 
-  // [14] 方括号里的版本号形态（只对 CHANGELOG）
+  // [14] 版本号形态
   //
-  // 挡住「方括号里不是合法的 主.次.修订」：少写一段、写成日期、写成范围。
+  // 挡住「不是合法的 主.次.修订」：少写一段、写成日期、写成范围、带 build metadata。
   // CI 提取器按标题逐字匹配版本号，形态不合法的那一段永远提取不到，
   // Release 正文会静默变成占位符，而文件本身看起来完全正常。
-  if (isChangelog) {
-    for (const s of sections) {
+  //
+  // 两种标题形态都要判：
+  //   CHANGELOG → 方括号里那一段
+  //   RELEASES  → 第一个词
+  // 只判 CHANGELOG 的话，Release 正文自己的标题写错了没人管——而这正是
+  // `sectionVersion` 曾经静默丢段的那一类输入。
+  for (const s of sections) {
+    let v = null;
+    if (isChangelog) {
       if (!s.raw.startsWith('## [')) continue;
-      const v = bracketVersion(s.raw);
-      if (v === null) continue;
-      if (v === 'Unreleased') continue; // [6] 管它
-      if (VERSION_RE.test(v)) continue;
-      add('14', `方括号里不是合法版本号：${JSON.stringify(v)}`, [s.lineNo]);
+      v = bracketVersion(s.raw);
+    } else {
+      v = sectionVersion(s.raw, kind)?.version ?? null;
     }
+    if (v === null) continue;
+    if (v === 'Unreleased') continue; // [6] 管它
+    if (VERSION_RE.test(v)) continue;
+    add('14', `不是合法版本号：${JSON.stringify(v)}`, [s.lineNo]);
   }
 
   // [15] pom 版本有对应段落（只对 CHANGELOG，且要有仓库 + pom）
@@ -663,6 +732,128 @@ function runSelftest() {
     const doc = `## [1.4.5-SNAPSHOT-fix4] — 2026-11-22\n\n### Fixed\n\n- a。\n`;
     const r = check(doc, 'changelog');
     if (r.findings.some((f) => f.rule === '14')) throw new Error('误报合法版本号');
+  });
+
+  // ---- 段识别与判罚必须分离 ----
+  //
+  // 这一组是红队攻出来的。曾经 VERSION_RE 同时用于「这行是不是版本段」与
+  // 「版本号形态合不合法」，于是一个形态不合法的标题会让**整段消失**，
+  // 该段里全部判据一条都不跑，而输出是 PASS。
+  //
+  // 下面两条就是那个失效形态：标题故意不合法，同时段内还有真违规（日期区间、
+  // 内部编号）。正确行为是「认出这是版本段，然后分别报 [14] 和其它违规」，
+  // 而不是整段被跳过。
+  t('[14] RELEASES 标题不合法时，段内其它违规仍要报', () => {
+    const doc = `## 1.0.0+build.5 — Wave 11 — 2026-11-28 ～ 2026-11-29\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'release');
+    const rules = r.findings.map((f) => f.rule);
+    if (!rules.includes('14')) throw new Error('没报非法版本号');
+    if (!rules.includes('3')) throw new Error(`整段被跳过：[3] 日期区间没报（实际 ${JSON.stringify(rules)}）`);
+    if (!rules.includes('4')) throw new Error(`整段被跳过：[4] 内部编号没报（实际 ${JSON.stringify(rules)}）`);
+  });
+  t('[14] CHANGELOG 标题不合法时段内其它违规仍要报', () => {
+    const doc = `## [1.4] — Wave 11 — 2026-11-28 ～ 2026-11-29\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    const rules = r.findings.map((f) => f.rule);
+    if (!rules.includes('14')) throw new Error('没报非法版本号');
+    if (!rules.includes('3')) throw new Error(`整段被跳过：[3] 没报（实际 ${JSON.stringify(rules)}）`);
+    if (!rules.includes('4')) throw new Error(`整段被跳过：[4] 没报（实际 ${JSON.stringify(rules)}）`);
+  });
+  // 反向：合法的非版本段（RELEASES 里的加粗大标题）不该被当成版本段去判 [14]
+  t('[14] RELEASES 的加粗大标题不算版本段', () => {
+    const doc = `## 1.4.0\n\n### Fixed\n\n- a。\n\n## 大功能的名字\n\n一段话。\n`;
+    const r = check(doc, 'release');
+    if (r.findings.some((f) => f.rule === '14')) throw new Error('把非版本段报成非法版本号');
+  });
+
+  // ---- [13] 的边界 ----
+  t('[13] 三层路径也能抓到', () => {
+    const doc = `## [1.4.6] — 2026-11-28\n\n见 docs/a/b/c.md\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '13')) throw new Error('三层路径漏了');
+  });
+  t('[13] 中文紧邻也能抓到', () => {
+    const doc = `## [1.4.6] — 2026-11-28\n\n详见docs/a/b.md。\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '13')) throw new Error('中文标点紧邻漏了');
+  });
+  t('[13] 代码块里的路径不算死链', () => {
+    const doc = '## [1.4.6] — 2026-11-28\n\n```bash\nnode x.mjs docs/a/b.md\n```\n\n### Fixed\n\n- a。\n';
+    const r = check(doc, 'changelog');
+    if (r.findings.some((f) => f.rule === '13')) throw new Error('把代码块里的示例报成死链');
+  });
+  t('[13] 行号是真实行号，不因 ### 个数偏移', () => {
+    const doc = '## [1.4.6] — 2026-11-28\n\n### Fixed\n\n- a。\n\n### Added\n\n- b。\n\n### Changed\n\n- 见 docs/x/y.md。\n';
+    const r = check(doc, 'changelog');
+    const f = r.findings.find((x) => x.rule === '13');
+    if (!f) throw new Error('没报');
+    // 真实行号：第 13 行
+    if (f.lines[0] !== 13) throw new Error(`行号错：报 ${f.lines[0]}，真实 13`);
+  });
+  t('[13] 前言里的路径也扫', () => {
+    const doc = `前言里链了 docs/a/b.md\n\n## [1.4.6] — 2026-11-28\n\n### Fixed\n\n- a。\n`;
+    const r = check(doc, 'changelog');
+    if (!r.findings.some((f) => f.rule === '13')) throw new Error('前言被整个丢弃');
+  });
+
+  // ---- [13] 存在性判断的两个方向（用真临时仓库）----
+  //
+  // 这两条必须用真实文件系统，因为要测的正是「路径存在 vs 不存在」的分支。
+  // 自检默认 `fs:false`，那条分支整个不执行，于是「把 existsSync 取反」
+  // 这种变异能存活——红队实测确认过。
+  t('[13] 存在的路径不报', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cd13-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'a'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'a', 'b.md'), '# real\n');
+      const doc = `## [1.4.6] — 2026-11-28\n\n见 docs/a/b.md\n\n### Fixed\n\n- a。\n`;
+      const r = check(doc, 'changelog', { repoRoot: dir });
+      if (r.findings.some((f) => f.rule === '13')) {
+        throw new Error('存在的路径被报成死链（existsSync 逻辑反了）');
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  t('[13] 不存在的路径要报', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cd13b-'));
+    try {
+      // 目录里什么都没有
+      const doc = `## [1.4.6] — 2026-11-28\n\n见 docs/a/b.md\n\n### Fixed\n\n- a。\n`;
+      const r = check(doc, 'changelog', { repoRoot: dir });
+      if (!r.findings.some((f) => f.rule === '13')) {
+        throw new Error('不存在的路径没报（existsSync 逻辑反了）');
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // ---- [15] readPomVersion 的解析（用真临时 pom）----
+  //
+  // [15] 的其它用例都注入 `pomVersion` 绕开解析，于是 readPomVersion 本身
+  // 零覆盖——「让它永远返回常量」的变异能存活。这里直接测解析结果。
+  t('[15] readPomVersion 跳过依赖块取项目版本', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdpom-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'pom.xml'), [
+        '<project>',
+        '  <modelVersion>4.0.0</modelVersion>',
+        '  <groupId>x</groupId>',
+        '  <artifactId>y</artifactId>',
+        '  <version>2.3.4</version>',
+        '  <dependencies>',
+        '    <dependency><version>9.9.9</version></dependency>',
+        '  </dependencies>',
+        '</project>',
+      ].join('\n'));
+      const got = readPomVersion(dir);
+      if (got !== '2.3.4') throw new Error(`期望 2.3.4（项目版本），实际 ${got}（取到了依赖块的版本）`);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  t('[15] readPomVersion 读不到时返回 null 而不是编一个', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdpom2-'));
+    try {
+      // 没有 pom.xml
+      const got = readPomVersion(dir);
+      if (got !== null) throw new Error(`期望 null，实际 ${JSON.stringify(got)}`);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   // ---- [15] pom 版本有对应段 ----
