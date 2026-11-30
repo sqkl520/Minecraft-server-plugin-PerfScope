@@ -346,7 +346,13 @@ function check(text, kind, opts = {}) {
     if (meaningful.length === 0) add('9', '版本段是空的', [s.lineNo]);
   }
 
-  // [10] 分类顺序（只报，不阻断；规范 §3.1 是 C 级）
+  // [10] 分类顺序（会阻断，exit 1）
+  //
+  // 这条注释原本写「只报，不阻断；规范 §3.1 是 C 级」，与实现矛盾——
+  // 红队实测 `### Added` 排在 `### Fixed` 之前时 exit 1。
+  // 现在按实现如实描述：顺序在 `Release说明写作规则.md` §2.4 有明确表格
+  // （Fixed 排第一是刻意的，与 Keep a Changelog 默认顺序相反），是真实要求；
+  // 只是 `CHANGELOG写作规范.md` §8.1 的自检清单漏了这一条。已在那份补上。
   for (const s of sections) {
     const names = s.h3.map((h) => h.name).filter((n) => ORDERED.includes(n));
     const rank = (n) => ORDERED.indexOf(n);
