@@ -126,6 +126,11 @@ const DOC_EXCLUDE_DIRS = new Set([
   'node_modules', 'target', 'build', 'out', 'dist',
   'docs', 'ralph', 'ralph-plugin', 'logs', 'tools',
   '.claude', '.trae',
+  // 审计/复盘草稿区：CHANGELOG 重建脚本、Release 正文起草、红队发现的对照表。
+  // 这些是写给我们自己看的中间产物，已由 .gitignore 排除（不进仓库），
+  // 但它们会**引用**被禁止的语气词来做反例说明——扫它们等于惩罚"记录规则本身"。
+  // 判据与上面那条一致：看这份文件写给谁看，不看它在不在磁盘上。
+  '.release-audit',
 ]);
 
 /** 必须存在的输入。缺任何一个都说明"这不是那个仓库"，必须 exit 2 而不是 PASS。 */
@@ -608,6 +613,25 @@ function runSelftestCases() {
           if (f.endsWith('.md') && fs.statSync(p).isFile()) fs.rmSync(p);
         }
         fs.rmSync(path.join(fx, 'versions'), { recursive: true, force: true });
+      },
+    },
+    {
+      // .release-audit 是 .gitignore 掉的内部草稿区，会引用被禁止的语气词做反例。
+      // 它必须被排除——否则「记录规则本身」会被自己的门禁判红。
+      // 反向断言：同一句放进**产品文档**仍然要红，证明排除只对那个目录生效，
+      // 不是把规则整体关掉了。
+      id: 'R7-audit-draft-dir-is-out-of-scope',
+      expect: EXIT_PASS,
+      mutate(fx) {
+        fs.mkdirSync(path.join(fx, '.release-audit'), { recursive: true });
+        fs.writeFileSync(path.join(fx, '.release-audit', 'draft.md'), '# 草稿\n\n反例：「已删除喵」「喵不进了」。\n');
+      },
+    },
+    {
+      id: 'R7b-same-sentence-in-product-doc-is-red',
+      expect: EXIT_VIOLATION,
+      mutate(fx) {
+        fs.appendFileSync(path.join(fx, 'README.md'), '\n反例：「已删除喵」「喵不进了」。\n');
       },
     },
   ];
